@@ -1,0 +1,54 @@
+let term = import("term")
+let machine_mod = import("./machine")
+let terminal = import("./ky11_d/terminal")
+
+let machine = machine_mod.new_silent()
+println("Aiki PDP-11/40 Experiment 005")
+println("KY11-D programmer's console; type help for controls")
+terminal.render(machine, machine_mod)
+
+let raw_state = terminal.enter_raw()
+let interactive = term.is(:stdin)
+let alive = true
+while alive {
+	print("KY11-D> ")
+	let command_line = []
+	if interactive {
+		command_line = terminal.read_command_raw()
+	} else {
+		command_line = read()
+	}
+	if equal(shape(command_line), :terminal) and equal(command_line[0], :quit) {
+		alive = false
+	} else {
+		if is_error(command_line) {
+			println(inspect(command_line))
+			alive = false
+		} else {
+			let result = terminal.execute(machine, machine_mod, command_line)
+			if equal(shape(result), :terminal) {
+				match result[0] {
+					:quit {
+						alive = false
+					}
+					:status {
+						terminal.render(machine, machine_mod)
+					}
+					:break {
+						println("BREAK — KD11-A execution unavailable (Cut 4)")
+						terminal.render(machine, machine_mod)
+					}
+					_ {
+						println(inspect(result))
+					}
+				}
+			} else {
+				if not equal(command_line, "help") and not equal(command_line, "trace") {
+					terminal.render(machine, machine_mod)
+				}
+			}
+		}
+	}
+}
+
+terminal.leave_raw(raw_state)

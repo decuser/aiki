@@ -1365,3 +1365,212 @@ Before running the historical `tmrk` gate, attachment semantics were made explic
   reused only when call lifetime is proven bounded.**
 - Recursion invariant: active recursive calls never alias argument storage;
   tail replacement may transfer ownership at bounded depth.
+
+### 2026-08-21 — Experiment 005 clean reconstruction state established
+
+- Authoritative tree is clean `v0.4.0-alpha-39` at
+  `bffff5cd80b02ba237a5d77e695a5a62ee1ad0c0` on branch
+  `pdp11-reconstruction-005`.
+- New controlling proposal is
+  `proposals/active/pdp11-40-reconstruction-005.md`; the new experiment path is
+  `experiments/005-pdp11-40/`.
+- Experiment 004 is frozen historical evidence only. Its implementation and
+  tests are not admissible in 005 without fresh derivation from DEC authority.
+  The old completed proposal is explicitly marked historical and non-controlling.
+- Evidence hierarchy is fixed: **DEC defines. SIMH corroborates. UNIX V6
+  validates.** SIMH may be consulted only after the DEC-derived contract exists.
+- Cut sequence is fixed from Cut 1 machine skeleton/programmer's console through
+  Cut 11 UNIX V6 acceptance. Cuts are serial and evidence-gated.
+- This restart/state cut introduces no PDP-11 implementation. Cut 1 remains
+  `PLANNED`.
+- State-cut validation: `git diff --check` passes and `make historycheck` reports
+  no post-tag session/proposal cruft. No source rebuild is required for this cut.
+- Exact next action: read the PDP-11/40,-11/35 System Manual KY11-D console
+  material, cross-check processor/UNIBUS interactions in the selected DEC
+  handbooks, and write the DEC-derived Cut 1 console contract before code.
+
+
+### 2026-08-22 — Experiment 005 Cut 1 DEC contract and shell candidate
+
+- Read the PDP-11/40,-11/35 System Manual KY11-D console material and
+  cross-checked the 1972 Processor Handbook and DEC UNIBUS INIT behavior before
+  implementation. No Experiment 004 source or tests were admitted.
+- Added `experiments/005-pdp11-40/contract/ky11-d-console.md` as the Cut 1
+  authority record and a fresh Aiki machine/console shell under
+  `experiments/005-pdp11-40/experiment/`.
+- The shell owns only console-local state and explicit architectural requests.
+  EXAM/DEP do not access private memory; START/CONT/HALT do not execute a private
+  CPU; missing UNIBUS/KD11-A components return explicit dependency errors.
+- DEC corrections discovered during review and encoded before gating: START and
+  CONT have no effect while program execution is already running; the RUN lamp
+  represents the processor clock and remains on during WAIT/HALT/console loops;
+  processor general-register console addresses 777700-777707 retain odd
+  addresses and consecutive EXAM/DEP increments by 1 rather than 2.
+- Static repository checks: `git diff --check` PASS; `make historycheck` PASS.
+- Focused Aiki execution and `make validate` have not run in this analysis
+  environment because the user's current `aiki` executable is not mounted here,
+  and rebuilding the clean baseline is blocked by unavailable Go 1.24/dependency
+  downloads. Cut 1 therefore remains `ACTIVE`, not `GATED`.
+- Exact next action: with the current installed Aiki binary, run
+  `aiki fmt experiments/005-pdp11-40/experiment`,
+  `aiki lint experiments/005-pdp11-40/experiment`, and
+  `aiki test experiments/005-pdp11-40/experiment/cut1_test.ai`; correct any
+  contract-derived failure, then run `make validate` before changing Cut 1 to
+  `GATED` or beginning Cut 2.
+
+### 2026-08-22 — Experiment 005 Cut 1 KY11-D/KD11-A console architecture
+
+- Replaced the first flat Cut 1 console candidate with device-owned black boxes:
+  `ky11_d/` owns the physical programmer's panel and `kd11_a/` owns the
+  processor-side console-control state. R(ADRSC), manual EXAM/DEP sequencing,
+  START/CONT interpretation, and future DATI/DATO requests are therefore KD11-A
+  responsibilities rather than KY11-D state.
+- Added controlling subproposal
+  `proposals/active/pdp11-40-ky11-d-console.md` and updated the parent 005
+  proposal with permanent module rules: each hardware component owns a directory
+  and declares inputs, outputs, state, and probes; hardware source retains actual
+  DEC identities; observation is orthogonal to functional wiring and may not
+  alter machine behavior.
+- Added a visible terminal frontend under `ky11_d/`. Host commands operate actual
+  KY11-D controls; EXAM and CPU execution requests stop visibly at the missing
+  Cut 2 UNIBUS or Cut 4 KD11-A execution dependency rather than succeeding via a
+  private substitute.
+- Added structured neutral observation modeled on Aiki's existing Observer/Probe
+  separation. Cut 1 records `ky11d.*` and `kd11a.*` events; silent and recording
+  observers are required to produce identical semantic results.
+- Focused validation with the supplied current `v0.4.0-alpha-39` binary:
+  formatter and linter pass all Experiment 005 Aiki files; KY11-D tests 9/9 PASS;
+  KD11-A control tests 15/15 PASS; integration tests 9/9 PASS; scripted terminal
+  acceptance displays octal KY11-D state and the expected missing-component
+  messages; `git diff --check` PASS; `make historycheck` PASS.
+- The terminal acceptance exposed two Aiki left-to-right arithmetic mistakes in
+  the first rewrite. Address masking/alignment expressions were corrected and
+  then verified through the real `aiki test` runner. Direct execution of test
+  files is not accepted as test evidence.
+- Full repository gate remains BLOCKED in this analysis environment:
+  `GOTOOLCHAIN=local make validate` stops at build because `go.mod` requires Go
+  1.24 while the available host toolchain is Go 1.23.2. Cut 1 therefore remains
+  ACTIVE, not GATED.
+- Exact next action: apply the console-cut overlay, remove the superseded flat
+  `experiment/console.ai` and `experiment/cut1_test.ai` if present from the prior
+  candidate, run `make validate` with the repository's required Go 1.24+
+  toolchain, and review the visible KY11-D behavior before declaring Cut 1 GATED.
+
+
+### 2026-08-22 — Experiment 005 Cut 1 explicit state-machine refinement
+
+- Refined the KY11-D/KD11-A console cut so state machinery is explicit rather
+  than embedded in mutable store operations. Each device now owns a
+  `state_machine.ai` transition relation of the form `state + event -> next state
+  + result`; mutable `panel.ai`/`control.ai` wrappers only apply returned state and
+  emit observation.
+- KD11-A console-control state is now one explicit value containing execution
+  observation, ENABLE/HALT, R(ADRSC), prior manual operation, and pending request.
+  KY11-D operator state similarly groups power, ENABLE/HALT, and Switch-register
+  state; processor-driven lamps/displays remain panel presentation inputs.
+- Added `ky11d.transition` and `kd11a.transition` structured probes. Observation
+  remains orthogonal: transition functions have no observer input and tests prove
+  semantic behavior with direct, observer-free transitions.
+- Strengthened focused evidence with direct transition tests: KY11-D 16/16 PASS;
+  KD11-A control 26/26 PASS; integration 11/11 PASS using the supplied current
+  `v0.4.0-alpha-39` binary. Existing operator behavior remains the regression
+  boundary; no DEC machine semantics were intentionally changed by this refactor.
+- Cut 1 remains ACTIVE pending the full repository `make validate` gate. No Cut 2
+  implementation was begun.
+
+
+### 2026-08-22 — Experiment 005 Cut 1 treecheck correction
+
+- The first 005 console overlays omitted the repository-required experiment
+  scaffold files `experiment/PROCEDURE.md` and executable `experiment/run.sh`.
+  A user-run `make validate` correctly stopped at `aiki treecheck` with those two
+  errors. This was an overlay construction defect, not a PDP-11 semantic failure.
+- Added a 005-specific procedure and runner. The runner records the Aiki binary,
+  runs the three focused state-machine/integration suites, and performs a
+  noninteractive visible KY11-D acceptance without admitting later-cut behavior.
+- Corrected the recorded validation procedure: repository formatting and linting
+  are `make fmt` and `make lint`; the authoritative integration gate remains
+  `make validate`, followed by `make historycheck` for post-tag history hygiene.
+- Cut 1 remains `ACTIVE`. Exact next action: rerun `make validate` from the
+  repository root; if it passes completely, run `make historycheck`, reconcile
+  the proposal/session evidence, and only then consider Cut 1 `GATED`.
+
+
+### 2026-08-22 — Experiment 005 Cut 1 supervisor and tabbed device views
+
+- Added a modern `aiki-pdp` emulator supervisor distinct from the reconstructed
+  KY11-D. The supervisor remains the single machine authority and exposes host
+  `status`/`^T`, `break`/`^C`, `quit`/`^D`, view launch, detach, and debugging
+  console-command surfaces. Persistent line editing/history is implemented in the
+  host supervisor layer rather than as KY11-D semantics.
+- Added a localhost observation/control hub and tabbed device workspace. KY11-D is
+  selected by default; admitted views may be launched as all, a subset, a single
+  tab, or detached. Detached and tabbed views consume the same authoritative
+  machine snapshots. Only KY11-D's declared panel-command path is interactive.
+- Device monitors redraw complete snapshots in place with ANSI clear/home rather
+  than scrolling. Delivery is latest-snapshot/coalescing and unchanged snapshots
+  are not republished, so observer speed cannot pace the machine. Experiment 004
+  informed this usability requirement only; the 005 broker/workspace code was
+  written anew against the 005 black-box/probe architecture.
+- Live PTY smoke with the supplied alpha-39 binary found and corrected two host
+  compatibility defects before delivery: alpha-39 uses `to_number` rather than a
+  `number.parse_int` export for the broker port, and byte-oriented raw input must
+  use the bytes accessor rather than indexing a bytes value directly. The smoke
+  then demonstrated KY11-D command round-trip (`sw 1000`), tab selection to the
+  KD11-A monitor, direct detached KD11-A rendering, supervisor `status`, `^T`, and
+  Up-arrow command-history recall.
+- Current focused tests: KY11-D 16/16 PASS, KD11-A control 26/26 PASS, integration
+  18/18 PASS. `./aiki fmt ./...`, `./aiki lint ./...`, and `./aiki treecheck` pass
+  with the supplied current binary. Full `make fmt`/`make validate` remain host-side
+  because this analysis environment cannot obtain the Go 1.24 toolchain required
+  by `go.mod`. Cut 1 remains ACTIVE; Cut 2 has not begun.
+
+
+### 2026-08-22 — Experiment 005 Cut 2 semantic UNIBUS
+
+- Began Cut 2 under explicit user direction after re-verifying the supplied
+  authoritative baseline and current Aiki executable. Existing Cut 1 focused
+  suites remained green before modification: KY11-D 16/16, KD11-A 26/26,
+  integration 18/18.
+- Added `experiment/unibus/` as a first-class device directory with a DEC-derived
+  black-box contract, semantic signal inventory, pure transaction state machine,
+  ordered attachment fabric, pure arbitration state machine, thin mutable bus
+  wrapper, focused synthetic certification, and a read-only UNIBUS monitor.
+- Preserved the 005 state-machine architecture: transaction and arbitration
+  behavior is `current state + event -> next state + result/effects`; mutable
+  wrappers only store returned state and emit observation.
+- DEC evidence sharpened DATIP beyond a label distinction: successful DATIP
+  leaves a same-master in-modify-out obligation and the next transfer must be
+  DATO or DATOB. The transaction state machine preserves and tests that obligation.
+  Missing SSYN remains an explicit waiting state until the initiating master
+  supplies a timeout event; UNIBUS does not use a host wall-clock timer.
+- UNIBUS accepts 18-bit physical addresses only. PDP-11/40 16-to-18-bit I/O-page
+  projection remains processor behavior, and KT11-D translation remains outside
+  the bus.
+- The fabric rejects overlapping ranges, preserves attachment order, and emits
+  INIT broadcast effects to every attachment. AC LO and DC LO are represented as
+  bus signals without inventing later processor/power behavior.
+- Arbitration keeps NPR distinct from BR7..BR4, resolves NPR first and equal BR
+  requests by nearest attachment order, and exposes grant -> SACK -> bus free ->
+  BBSY acquisition -> release explicitly. Losing requests remain pending. CPU PSW
+  masking remains outside generic UNIBUS policy.
+- Added UNIBUS to the existing tabbed/detached device workspace. The monitor uses
+  only the public bus status projection and is observational. KY11-D remains the
+  default interactive tab.
+- Corrected a now-stale Cut 1 message: EXAM/DEP no longer claim that UNIBUS itself
+  is unavailable; they stop at `:kd11_a_unibus_integration`, the truthful future
+  KD11-A integration boundary. No Cut 4 execution or console bypass was admitted.
+- Development testing caught three Aiki left-to-right grouping errors in fabric
+  range comparisons on the first run (69/72 assertions passed). Explicit grouping
+  corrected the issue; focused Cut 2 certification is now 79/79 PASS and the full
+  Experiment 005 test walk is 139/139 PASS. The updated experiment runner passes
+  all focused suites and visible-console acceptance.
+- Final Aiki-side validation: `aiki fmt -n ./...` PASS, `aiki lint ./...` PASS,
+  `aiki treecheck` PASS (998 files), Experiment 005 `aiki test ./...` 139/139
+  PASS, and repository-wide `aiki test ./...` 1423/1423 PASS. The experiment
+  runner also passes all focused suites and visible-console acceptance.
+- `GOTOOLCHAIN=local make validate` was attempted and stops before validation at
+  the repository build step because `go.mod` requires Go 1.24 while this host has
+  Go 1.23.2. No Go/source rebuild is required by the Cut 2 changes themselves;
+  the supplied alpha-39-dirty Aiki executable was used for all Aiki-side evidence.
+- Cut 2 remains ACTIVE pending the full repository gate. Cut 3 has not begun.

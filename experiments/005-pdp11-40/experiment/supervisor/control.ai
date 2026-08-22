@@ -1,0 +1,96 @@
+package "pdp11_40_supervisor_control_005"
+
+let number = import("number")
+let str = import("string")
+let views = import("../observe/views")
+
+let _oct = (value, width) {
+	let text = number.to_base(value, 8)
+	while length(text) < width {
+		text = "0" + text
+	}
+	return text
+}
+
+let _describe = (result) {
+	if is_error(result) and equal(result[0], :dependency) {
+		let dependency = result[1]
+		let request = result[2]
+		if equal(dependency, :kd11_a_unibus_integration) and equal(shape(request), :unibus_request) {
+			if equal(request[0], :dati) {
+				return "EXAM " + _oct(request[1], 6) + " — KD11-A UNIBUS integration unavailable (Cut 4)"
+			}
+			return "DEP " + _oct(request[1], 6) + " <- " + _oct(request[2], 6) + " — KD11-A UNIBUS integration unavailable (Cut 4)"
+		}
+		if equal(dependency, :kd11_a_execution) {
+			return "KD11-A execution unavailable (Cut 4): " + inspect(request)
+		}
+	}
+	if is_error(result) {
+		return inspect(result)
+	}
+	return "ok"
+}
+
+# Execute one KY11-D operator command against the single authoritative machine.
+let console = (machine, machine_mod, line) {
+	let clean = line |> str.trim()
+	if equal(clean, "") {
+		return [@reply, ""]
+	}
+	let parts = clean |> str.split(" ")
+	let cmd = parts[0] |> str.lower()
+	match cmd {
+		"sw" {
+			if not equal(length(parts), 2) {
+				return [@reply, "usage: sw OCTAL"]
+			}
+			let value = number.from_base(parts[1], 8)
+			return [@reply, _describe(machine_mod.set_switch(machine, value))]
+		}
+		"load" {
+			return [@reply, _describe(machine_mod.press(machine, :load_adrs))]
+		}
+		"exam" {
+			return [@reply, _describe(machine_mod.press(machine, :exam))]
+		}
+		"dep" {
+			return [@reply, _describe(machine_mod.press(machine, :dep))]
+		}
+		"start" {
+			return [@reply, _describe(machine_mod.press(machine, :start))]
+		}
+		"cont" {
+			return [@reply, _describe(machine_mod.press(machine, :cont))]
+		}
+		"enable" {
+			return [@reply, _describe(machine_mod.set_enable_halt(machine, :enable))]
+		}
+		"halt" {
+			return [@reply, _describe(machine_mod.set_enable_halt(machine, :halt))]
+		}
+		"power" {
+			return [@reply, _describe(machine_mod.set_power(machine, :power))]
+		}
+		"lock" {
+			return [@reply, _describe(machine_mod.set_power(machine, :lock))]
+		}
+		"off" {
+			return [@reply, _describe(machine_mod.set_power(machine, :off))]
+		}
+		"status" {
+			return [@reply, views.render(machine, machine_mod, "ky11-d")]
+		}
+		"help" {
+			return [
+				@reply,
+				"KY11-D: sw OCTAL | load | exam | dep | start | cont | enable | halt | power | lock | off | status"
+			]
+		}
+		_ {
+			return [@reply, "unknown KY11-D command"]
+		}
+	}
+}
+
+export(:console)

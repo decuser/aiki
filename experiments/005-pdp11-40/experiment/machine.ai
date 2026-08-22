@@ -1,0 +1,119 @@
+package "pdp11_40_machine_005"
+
+let observer_mod = import("./observe/observer")
+let panel = import("./ky11_d/panel")
+let control = import("./kd11_a/control")
+let unibus_mod = import("./unibus/unibus")
+
+let M_PANEL = 0
+let M_CONTROL = 1
+let M_UNIBUS = 2
+let M_OBSERVER = 3
+
+let new = (observer) {
+	return [@machine, panel.new(observer), control.new(observer), unibus_mod.new(observer), observer]
+}
+
+let new_silent = () {
+	return new(observer_mod.silent())
+}
+
+let new_recording = () {
+	return new(observer_mod.recording())
+}
+
+let ky11_d = (machine) {
+	return machine[M_PANEL]
+}
+
+let kd11_a_control = (machine) {
+	return machine[M_CONTROL]
+}
+
+let unibus = (machine) {
+	return machine[M_UNIBUS]
+}
+
+let observer = (machine) {
+	return machine[M_OBSERVER]
+}
+
+let set_switch = (machine, value) {
+	return panel.set_switch(ky11_d(machine), value)
+}
+
+let set_power = (machine, position) {
+	let signal = panel.set_power(ky11_d(machine), position)
+	if is_error(signal) {
+		return signal
+	}
+	return [@dependency, :kd11_a_power_control, signal]
+}
+
+let set_enable_halt = (machine, position) {
+	let signal = panel.set_enable_halt(ky11_d(machine), position)
+	if is_error(signal) {
+		return signal
+	}
+	let result = control.set_enable_halt(kd11_a_control(machine), position)
+	if equal(shape(result), :cpu_request) {
+		return [@error, :dependency, :kd11_a_execution, result]
+	}
+	return result
+}
+
+let _apply_completion = (machine, result) {
+	if not equal(shape(result), :console_complete) {
+		return result
+	}
+	let action = result[0]
+	if equal(action, :load_adrs) or equal(action, :exam) or equal(action, :dep) or equal(action, :exam_timeout) {
+		panel.drive_display(ky11_d(machine), result[1], result[2])
+	}
+	return result
+}
+
+let press = (machine, action) {
+	let signal = panel.press(ky11_d(machine), action)
+	if is_error(signal) {
+		return signal
+	}
+	let result = control.handle_action(kd11_a_control(machine), action, signal[2])
+	if equal(shape(result), :unibus_request) {
+		return [@error, :dependency, :kd11_a_unibus_integration, result]
+	}
+	if equal(shape(result), :cpu_request) {
+		return [@error, :dependency, :kd11_a_execution, result]
+	}
+	return _apply_completion(machine, result)
+}
+
+# Later cuts use these only after the real component has completed the request.
+let complete_examine = (machine, address, data) {
+	return _apply_completion(machine, control.complete_examine(kd11_a_control(machine), address, data))
+}
+
+let timeout_examine = (machine, address) {
+	return _apply_completion(machine, control.timeout_examine(kd11_a_control(machine), address))
+}
+
+let complete_deposit = (machine, address, data) {
+	return _apply_completion(machine, control.complete_deposit(kd11_a_control(machine), address, data))
+}
+
+export(
+	:new,
+	:new_silent,
+	:new_recording,
+	:ky11_d,
+	:kd11_a_control,
+	:unibus,
+	:observer,
+	:set_switch,
+	:set_power,
+	:set_enable_halt,
+	:press,
+	:complete_examine,
+	:timeout_examine,
+	:complete_deposit
+)

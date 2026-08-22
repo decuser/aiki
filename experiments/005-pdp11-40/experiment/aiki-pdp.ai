@@ -1,0 +1,253 @@
+let io = import("io")
+let process = import("process")
+let str = import("string")
+let system = import("system")
+let term = import("term")
+let time = import("time")
+let machine_mod = import("./machine")
+let keys_mod = import("./host/keys")
+let hub_mod = import("./observe/hub")
+let views = import("./observe/views")
+let supervisor_input = import("./supervisor/input")
+let control = import("./supervisor/control")
+
+let machine = machine_mod.new_recording()
+let hub = hub_mod.start(0)
+if is_error(hub) {
+	io.write(:stderr, inspect(hub) + "\n")
+	system.exit(1)
+}
+
+let port = hub_mod.port(hub)
+let clients = []
+let experiment_dir = system.env("AIKI_PDP_EXPERIMENT_DIR")
+if is_error(experiment_dir) {
+	experiment_dir = system.cwd() + "/experiments/005-pdp11-40/experiment"
+}
+
+system.set_env("AIKI_PDP_EXPERIMENT_DIR", experiment_dir)
+
+let _client_text = (client) {
+	let text = views.bundle(machine, machine_mod, hub_mod.kinds(client))
+	let note = hub_mod.notice(client)
+	if not equal(note, "") {
+		text = text + "notice\t" + views.encode_text(note) + "\n"
+	}
+	return text
+}
+
+let publish = () {
+	let kept = []
+	let i = 0
+	while i < length(clients) {
+		if hub_mod.alive(clients[i]) {
+			hub_mod.publish(clients[i], _client_text(clients[i]))
+			kept = append(kept, clients[i])
+		}
+		i = i + 1
+	}
+	clients = kept
+	return true
+}
+
+let open_views = (selection, detached) {
+	let kinds = views.normalize(selection)
+	if is_error(kinds) {
+		println(inspect(kinds))
+		return false
+	}
+	if detached and not equal(length(kinds), 1) {
+		println("detach requires one device view")
+		return false
+	}
+	let mode = "workspace"
+	if detached {
+		mode = "detached"
+	}
+	let child = process.start("sh", [
+		experiment_dir + "/observe/open.sh",
+		mode,
+		to_str(port),
+		str.join(kinds, ",")
+	])
+	if is_error(child) {
+		println("view launch failed: " + inspect(child))
+		return false
+	}
+	return true
+}
+
+let show_status = () {
+	println("Aiki PDP-11/40 Experiment 005")
+	println("observer port " + to_str(port))
+	println("device views " + str.join(views.available(), " "))
+	println("connected view clients " + to_str(length(clients)))
+	println(views.render(machine, machine_mod, "kd11-a"))
+	return true
+}
+
+let show_help = () {
+	println("aiki-pdp supervisor:")
+	println("  status | ^T                 emulator status")
+	println("  break  | ^C                 suspend/break emulator")
+	println("  quit   | ^D                 leave emulator")
+	println("  views [all|A,B]             open tabbed device workspace")
+	println("  view DEVICE                  open one device in tab workspace")
+	println("  detach DEVICE                open one detached device monitor")
+	println("  console COMMAND              issue KY11-D operator command for debugging")
+	println("  history                      show persistent history file")
+	println("  help                         this help")
+	return true
+}
+
+let handle_line = (line) {
+	let clean = line |> str.trim()
+	if equal(clean, "") {
+		return true
+	}
+	let parts = clean |> str.split(" ")
+	let cmd = parts[0] |> str.lower()
+	match cmd {
+		"status" {
+			show_status()
+		}
+		"break" {
+			println("BREAK — KD11-A execution unavailable (Cut 4)")
+		}
+		"quit" {
+			return [@supervisor, :quit]
+		}
+		"help" {
+			show_help()
+		}
+		"history" {
+			let path = import("./supervisor/lineedit").history_path()
+			println(path)
+		}
+		"views" {
+			let selection = "all"
+			if length(parts) > 1 {
+				selection = parts[1]
+			}
+			open_views(selection, false)
+		}
+		"view" {
+			if not equal(length(parts), 2) {
+				println("usage: view DEVICE")
+			} else {
+				open_views(parts[1], false)
+			}
+		}
+		"detach" {
+			if not equal(length(parts), 2) {
+				println("usage: detach DEVICE")
+			} else {
+				open_views(parts[1], true)
+			}
+		}
+		"console" {
+			if length(clean) <= 8 {
+				println("usage: console COMMAND")
+			} else {
+				let reply = control.console(machine, machine_mod, str.substring(clean, 8, length(clean)))
+				println(reply[0])
+				publish()
+			}
+		}
+		_ {
+			println("unknown command; type help")
+		}
+	}
+	return true
+}
+
+println("Aiki PDP-11/40 Experiment 005 — emulator supervisor")
+println("observer port " + to_str(port))
+println("type help for commands; command history is persistent")
+let raw_state = term.raw(:stdin)
+let keys = keys_mod.start()
+let command_input = supervisor_input.start(keys)
+
+# Default view set: all admitted devices, with KY11-D selected by workspace.
+# AIKI_PDP_AUTOVIEW=0 is useful for headless/debug runs.
+let autoview = system.env("AIKI_PDP_AUTOVIEW")
+if is_error(autoview) or not equal(autoview, "0") {
+	let initial_views = system.env("AIKI_PDP_VIEWS")
+	if is_error(initial_views) {
+		initial_views = "all"
+	}
+	open_views(initial_views, false)
+}
+
+let alive = true
+while alive {
+	select {
+		let accepted = recv(hub_mod.accepted(hub)) {
+			let hello = accepted[0]
+			let endpoint = accepted[1]
+			let fields = hello |> str.split("\t")
+			if length(fields) >= 2 and equal(fields[0], "views") {
+				let kinds = views.normalize(fields[1])
+				if is_error(kinds) {
+					io.close(endpoint)
+				} else {
+					let client = hub_mod.attach(hello, endpoint, kinds)
+					hub_mod.start_reader(client, hub_mod.commands(hub))
+					clients = append(clients, client)
+					hub_mod.publish(client, _client_text(client))
+				}
+			} else {
+				io.close(endpoint)
+			}
+		}
+		let message = recv(hub_mod.commands(hub)) {
+			let client = message[0]
+			let line = message[1]
+			let fields = line |> str.split("\t")
+			if length(fields) >= 2 and equal(fields[0], "cmd") {
+				let reply = control.console(machine, machine_mod, fields[1])
+				hub_mod.set_notice(client, reply[0])
+				publish()
+			}
+		}
+		let command = recv(supervisor_input.commands(command_input)) {
+			if equal(shape(command), :host) {
+				match command[0] {
+					:break {
+						println("BREAK — KD11-A execution unavailable (Cut 4)")
+					}
+					:status {
+						show_status()
+					}
+					:quit {
+						alive = false
+					}
+				}
+			} else if equal(shape(command), :line) {
+				let result = handle_line(command[0])
+				if equal(shape(result), :supervisor) and equal(result[0], :quit) {
+					alive = false
+				}
+			} else if is_error(command) {
+				println(inspect(command))
+				alive = false
+			}
+			if alive {
+				supervisor_input.acknowledge(command_input)
+			}
+		}
+		recv(time.after(250)) {
+			publish()
+		}
+	}
+}
+
+term.restore(raw_state)
+let i = 0
+while i < length(clients) {
+	hub_mod.stop(clients[i])
+	i = i + 1
+}
+
+hub_mod.close(hub)
+println("aiki-pdp: stopped")

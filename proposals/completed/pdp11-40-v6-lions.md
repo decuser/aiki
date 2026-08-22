@@ -2,7 +2,7 @@
 
 ## Status
 
-ACTIVE — project branch `v6-emulator`; implementation begins with Gate 1 core diagnostics.
+HISTORICAL — Experiment 004 design record. Experiment 004 is frozen/suspended and this proposal does not control Experiment 005. The active reconstruction contract is `proposals/active/pdp11-40-reconstruction-005.md`.
 
 ## Purpose
 

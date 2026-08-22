@@ -1,0 +1,40 @@
+let io = import("io")
+let net = import("net")
+let str = import("string")
+let system = import("system")
+let term = import("term")
+let views = import("../observe/views")
+
+let args = system.args()
+if length(args) < 2 {
+	io.write(:stderr, "usage: detached.ai PORT VIEW\n")
+	system.exit(2)
+}
+
+let port = to_number(args[0])
+let kind = args[1]
+let endpoint = net.connect("127.0.0.1", port)
+if is_error(endpoint) {
+	io.write(:stderr, inspect(endpoint) + "\n")
+	system.exit(1)
+}
+
+io.write(endpoint, "views\t" + kind + "\n")
+let clear = to_str(chr(27)) + "[2J" + to_str(chr(27)) + "[H"
+let alive = true
+while alive {
+	let line = io.read_line(endpoint)
+	if is_error(line) or equal(shape(line), :end) {
+		alive = false
+	} else {
+		let parts = line |> str.split("\t")
+		if length(parts) >= 2 {
+			io.write(:stdout, clear)
+			println("Aiki PDP-11/40 — detached " + kind)
+			println("------------------------------------------------------------")
+			println(views.decode_text(parts[1]))
+		}
+	}
+}
+
+io.close(endpoint)

@@ -1,0 +1,191 @@
+let io = import("io")
+let net = import("net")
+let process = import("process")
+let store = import("store")
+let str = import("string")
+let system = import("system")
+let term = import("term")
+let time = import("time")
+let keys_mod = import("../host/keys")
+let views = import("../observe/views")
+
+let args = system.args()
+if length(args) < 2 {
+	io.write(:stderr, "usage: workspace.ai PORT VIEWS\n")
+	system.exit(2)
+}
+
+let port = to_number(args[0])
+let kinds = views.normalize(args[1])
+if is_error(kinds) {
+	io.write(:stderr, inspect(kinds) + "\n")
+	system.exit(2)
+}
+
+let endpoint = net.connect("127.0.0.1", port)
+if is_error(endpoint) {
+	io.write(:stderr, inspect(endpoint) + "\n")
+	system.exit(1)
+}
+
+io.write(endpoint, "views\t" + str.join(kinds, ",") + "\n")
+
+let snapshots = store.new(length(kinds))
+let i = 0
+while i < length(kinds) {
+	store.set(snapshots, i, "waiting for " + kinds[i] + "...")
+	i = i + 1
+}
+
+let _index = (kind) {
+	let j = 0
+	while j < length(kinds) {
+		if equal(kinds[j], kind) {
+			return j
+		}
+		j = j + 1
+	}
+	return -1
+}
+
+let _receiver = (endpoint, changed) {
+	let io = import("io")
+	let str = import("string")
+	let views = import("../observe/views")
+	let alive = true
+	while alive {
+		let line = io.read_line(endpoint)
+		if is_error(line) or equal(shape(line), :end) {
+			send(changed, [@closed])
+			alive = false
+		} else {
+			let parts = line |> str.split("\t")
+			if length(parts) >= 2 {
+				send(changed, [@snapshot, parts[0], views.decode_text(parts[1])])
+			}
+		}
+	}
+}
+
+let changed = channel()
+spawn(_receiver, endpoint, changed)
+let keys = keys_mod.start()
+let selected = 0
+let command_line = ""
+let notice = "Tab next view  ^O detach  ^Q close workspace"
+let clear = to_str(chr(27)) + "[2J" + to_str(chr(27)) + "[H"
+
+let _tabs = () {
+	let text = ""
+	let j = 0
+	while j < length(kinds) {
+		if equal(j, selected) {
+			text = text + "[ " + kinds[j] + " ] "
+		} else {
+			text = text + "  " + kinds[j] + "   "
+		}
+		j = j + 1
+	}
+	return text
+}
+
+let redraw = () {
+	io.write(:stdout, clear)
+	println("Aiki PDP-11/40 device workspace")
+	println(_tabs())
+	println("------------------------------------------------------------")
+	println(store.get(snapshots, selected))
+	println("------------------------------------------------------------")
+	println(notice)
+	if equal(kinds[selected], "ky11-d") {
+		io.write(:stdout, "KY11-D> " + command_line)
+	}
+	return true
+}
+
+let detach = () {
+	let dir = system.env("AIKI_PDP_EXPERIMENT_DIR")
+	if is_error(dir) {
+		notice = "detach unavailable: AIKI_PDP_EXPERIMENT_DIR not set"
+		return false
+	}
+	let child = process.start("sh", [
+		dir + "/observe/open.sh",
+		"detached",
+		to_str(port),
+		kinds[selected]
+	])
+	if is_error(child) {
+		notice = "detach failed: " + inspect(child)
+		return false
+	}
+	notice = "detached " + kinds[selected]
+	return true
+}
+
+let raw_state = term.raw(:stdin)
+redraw()
+let alive = true
+while alive {
+	select {
+		let event = recv(changed) {
+			match event {
+				[@snapshot, kind, text] {
+					let idx = _index(kind)
+					if idx >= 0 {
+						store.set(snapshots, idx, text)
+						redraw()
+					}
+				}
+				[@closed] {
+					notice = "aiki-pdp connection closed"
+					redraw()
+					alive = false
+				}
+			}
+		}
+		let event = recv(keys) {
+			match event {
+				[@input_end] {
+					alive = false
+				}
+				[@input_error, msg] {
+					notice = msg
+					alive = false
+				}
+				[@key, code] {
+					if equal(code, 9) {
+						selected = selected + 1
+						if selected >= length(kinds) {
+							selected = 0
+						}
+						command_line = ""
+						redraw()
+					} else if equal(code, 15) {
+						detach()
+						redraw()
+					} else if equal(code, 17) {
+						alive = false
+					} else if equal(kinds[selected], "ky11-d") {
+						if equal(code, 10) or equal(code, 13) {
+							io.write(endpoint, "cmd\t" + command_line + "\n")
+							command_line = ""
+							redraw()
+						} else if equal(code, 8) or equal(code, 127) {
+							if length(command_line) > 0 {
+								command_line = str.substring(command_line, 0, length(command_line) - 1)
+								redraw()
+							}
+						} else if code >= 32 and code < 127 {
+							command_line = command_line + to_str(chr(code))
+							redraw()
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+term.restore(raw_state)
+io.close(endpoint)

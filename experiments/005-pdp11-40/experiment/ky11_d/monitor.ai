@@ -1,0 +1,33 @@
+package "pdp11_40_ky11_d_monitor_005"
+
+let number = import("number")
+let panel_mod = import("./panel")
+
+let _oct = (value, width) {
+	let text = number.to_base(value, 8)
+	while length(text) < width {
+		text = "0" + text
+	}
+	return text
+}
+
+let _lamp = (value) {
+	if value {
+		return "*"
+	}
+	return "."
+}
+
+# Read-only projection through the KY11-D public status output.
+let render = (panel) {
+	let s = panel_mod.status(panel)
+	let text = "KY11-D  PROGRAMMER'S CONSOLE\n\n"
+	text = text + "ADDRESS  " + _oct(s[3], 6) + "    DATA  " + _oct(s[4], 6) + "\n"
+	text = text + "SWITCH   " + _oct(s[2], 6) + "\n\n"
+	text = text + "RUN " + _lamp(s[5]) + "  PROC " + _lamp(s[6]) + "  BUS " + _lamp(s[7])
+	text = text + "  CONSOLE " + _lamp(s[8]) + "  USER " + _lamp(s[9]) + "  VIRTUAL " + _lamp(s[10]) + "\n"
+	text = text + "POWER " + to_str(s[0]) + "    MODE " + to_str(s[1]) + "\n"
+	return text
+}
+
+export(:render)

@@ -1,0 +1,123 @@
+package "pdp11_40_unibus_005"
+
+let store = import("store")
+let observer_mod = import("../observe/observer")
+let tx = import("./state_machine")
+let fabric = import("./fabric")
+let arb = import("./arbitration")
+
+let S_TX = 0
+let S_FABRIC = 1
+let S_ARB = 2
+let S_OBSERVER = 3
+let S_WORDS = 4
+let new = (observer) {
+	let bus = store.new(S_WORDS)
+	store.set(bus, S_TX, tx.new())
+	store.set(bus, S_FABRIC, fabric.new())
+	store.set(bus, S_ARB, arb.new())
+	store.set(bus, S_OBSERVER, observer)
+	return bus
+}
+
+let _emit = (bus, kind, detail) {
+	observer_mod.emit(store.get(bus, S_OBSERVER), [@event, :unibus, kind, detail])
+	return true
+}
+
+let _tx_step = (bus, event) {
+	let before = store.get(bus, S_TX)
+	let t = tx.transition(before, event)
+	store.set(bus, S_TX, t[0])
+	_emit(bus, :transaction, [event, before, t[0], t[1]])
+	return t[1]
+}
+
+let _fabric_step = (bus, event) {
+	let before = store.get(bus, S_FABRIC)
+	let t = fabric.transition(before, event)
+	store.set(bus, S_FABRIC, t[0])
+	_emit(bus, :fabric, [event, before, t[0], t[1], t[2]])
+	return [t[1], t[2]]
+}
+
+let _arb_step = (bus, event) {
+	let before = store.get(bus, S_ARB)
+	let t = arb.transition(before, event)
+	store.set(bus, S_ARB, t[0])
+	_emit(bus, :arbitration, [event, before, t[0], t[1]])
+	return t[1]
+}
+
+let begin = (bus, m, c, a, d) {
+	return _tx_step(bus, [@begin, m, c, a, d])
+}
+
+let slave_ack = (bus, d) {
+	return _tx_step(bus, [@slave_ack, d])
+}
+
+let master_release = (bus) {
+	return _tx_step(bus, [@master_release])
+}
+
+let slave_release = (bus) {
+	return _tx_step(bus, [@slave_release])
+}
+
+let timeout = (bus, m) {
+	return _tx_step(bus, [@timeout, m])
+}
+
+let attach = (bus, n, l, h) {
+	return _fabric_step(bus, [@attach, n, l, h])[0]
+}
+
+let select_attachment = (bus, a) {
+	return fabric.decode(store.get(bus, S_FABRIC), a)
+}
+
+let set_init = (bus, v) {
+	return _fabric_step(bus, [@init, v])
+}
+
+let set_ac_lo = (bus, v) {
+	return _fabric_step(bus, [@ac_lo, v])[0]
+}
+
+let set_dc_lo = (bus, v) {
+	return _fabric_step(bus, [@dc_lo, v])[0]
+}
+
+let request = (bus, d, l, o) {
+	return _arb_step(bus, [@request, d, l, o])
+}
+
+let issue_grant = (bus) {
+	return _arb_step(bus, [@issue_grant])
+}
+
+let sack = (bus, d) {
+	return _arb_step(bus, [@sack, d])
+}
+
+let current_master_release = (bus) {
+	return _arb_step(bus, [@current_master_release])
+}
+
+let acquire = (bus, d) {
+	return _arb_step(bus, [@acquire, d])
+}
+
+let release = (bus, d) {
+	return _arb_step(bus, [@release, d])
+}
+
+let status = (bus) {
+	let t = store.get(bus, S_TX)
+	let f = store.get(bus, S_FABRIC)
+	let a = store.get(bus, S_ARB)
+	return [@unibus_status, tx.phase(t), tx.master(t), tx.cycle(t), tx.address(t), tx.data(t), tx.msyn(t), tx.ssyn(t), tx.pause_master(t), tx.counts(t), arb.phase(a), arb.pending(a), arb.grantee(a), arb.level(a), arb.last_grant(a), fabric.init(f), fabric.ac_lo(f), fabric.dc_lo(f), fabric.attachments(f)]
+}
+
+export(:new, :begin, :slave_ack, :master_release, :slave_release, :timeout, :attach, :select_attachment, :set_init, :set_ac_lo, :set_dc_lo, :request, :issue_grant, :sack, :current_master_release, :acquire, :release, :status)

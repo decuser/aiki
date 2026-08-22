@@ -1,0 +1,105 @@
+let test = import("test")
+let number = import("number")
+let observer_mod = import("./observe/observer")
+let machine_mod = import("./machine")
+let panel = import("./ky11_d/panel")
+let control = import("./kd11_a/control")
+let terminal = import("./ky11_d/terminal")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+test.run("KY11-D LOAD ADRS reaches KD11-A and returns processor display", () {
+	let m = machine_mod.new_recording()
+	machine_mod.set_switch(m, oct("160000"))
+	test.equal(machine_mod.press(m, :load_adrs), [
+		@console_complete,
+		:load_adrs,
+		oct("760000"),
+		oct("160000")
+	])
+	test.equal(panel.status(machine_mod.ky11_d(m))[3], oct("760000"))
+	test.equal(control.status(machine_mod.kd11_a_control(m))[2], oct("760000"))
+})
+
+
+test.run("EXAM and START stop honestly at missing later components", () {
+	let m = machine_mod.new_silent()
+	machine_mod.set_switch(m, oct("1000"))
+	machine_mod.press(m, :load_adrs)
+	test.equal(machine_mod.press(m, :exam), [
+		@error,
+		:dependency,
+		:kd11_a_unibus_integration,
+		[@unibus_request, :dati, oct("1000")]
+	])
+	test.equal(machine_mod.press(m, :start), [
+		@error,
+		:dependency,
+		:kd11_a_execution,
+		[@cpu_request, :start, :init, oct("1000"), :clear_only]
+	])
+})
+
+
+test.run("observer is neutral and exposes structured device events", () {
+	let silent = machine_mod.new_silent()
+	let traced = machine_mod.new_recording()
+	machine_mod.set_switch(silent, oct("1000"))
+	machine_mod.set_switch(traced, oct("1000"))
+	let a = machine_mod.press(silent, :load_adrs)
+	let b = machine_mod.press(traced, :load_adrs)
+	test.equal(a, b)
+	test.equal(length(observer_mod.events(machine_mod.observer(silent))), 0)
+	let events = observer_mod.events(machine_mod.observer(traced))
+	test.equal(length(events) > 0, true)
+	test.equal(events[0][0], :ky11d)
+})
+
+
+test.run("observation exposes explicit KY11-D and KD11-A transition probes", () {
+	let m = machine_mod.new_recording()
+	machine_mod.press(m, :cont)
+	let events = observer_mod.events(machine_mod.observer(m))
+	let saw_ky = false
+	let saw_kd = false
+	let i = 0
+	while i < length(events) {
+		if equal(events[i][0], :ky11d) and equal(events[i][1], :transition) {
+			saw_ky = true
+		}
+		if equal(events[i][0], :kd11a) and equal(events[i][1], :transition) {
+			saw_kd = true
+		}
+		i = i + 1
+	}
+	test.equal(saw_ky, true)
+	test.equal(saw_kd, true)
+})
+
+
+test.run("host control keys map outside hardware semantics", () {
+	test.equal(terminal.control_command(3), "break")
+	test.equal(terminal.control_command(20), "status")
+	test.equal(terminal.control_command(4), "quit")
+	test.equal(terminal.control_command(1), [])
+})
+
+
+test.run("typed status is a host frontend action", () {
+	let m = machine_mod.new_silent()
+	test.equal(terminal.execute(m, machine_mod, "status"), [@terminal, :status])
+})
+
+
+test.run("typed break is a host frontend action", () {
+	let m = machine_mod.new_silent()
+	test.equal(terminal.execute(m, machine_mod, "break"), [@terminal, :break])
+})
+
+
+test.run("typed quit is a host frontend action", () {
+	let m = machine_mod.new_silent()
+	test.equal(terminal.execute(m, machine_mod, "quit"), [@terminal, :quit])
+})

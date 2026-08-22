@@ -1,0 +1,27 @@
+package "pdp11_40_kd11_a_monitor_005"
+
+let number = import("number")
+let control_mod = import("./control")
+
+let _oct = (value, width) {
+	let text = number.to_base(value, 8)
+	while length(text) < width {
+		text = "0" + text
+	}
+	return text
+}
+
+# Cut 1 projection of the admitted KD11-A console-control state only.
+let render = (control) {
+	let s = control_mod.status(control)
+	let text = "KD11-A  PROCESSOR CONTROL\n\n"
+	text = text + "EXECUTION  " + to_str(s[0]) + "\n"
+	text = text + "MODE       " + to_str(s[1]) + "\n"
+	text = text + "R(ADRSC)   " + _oct(s[2], 6) + "\n"
+	text = text + "LAST MAN   " + to_str(s[3]) + "\n"
+	text = text + "PENDING    " + inspect(s[4]) + "\n\n"
+	text = text + "Instruction execution is not admitted until Cut 4.\n"
+	return text
+}
+
+export(:render)

@@ -1,0 +1,247 @@
+package "pdp11_40_ky11_d_terminal_005"
+
+let io = import("io")
+let number = import("number")
+let str = import("string")
+let term = import("term")
+let observer_mod = import("../observe/observer")
+let panel_mod = import("./panel")
+
+let _oct = (value, width) {
+	let text = number.to_base(value, 8)
+	while length(text) < width {
+		text = "0" + text
+	}
+	return text
+}
+
+let _lamp = (value) {
+	if value {
+		return "*"
+	}
+	return "."
+}
+
+let render = (machine, machine_mod) {
+	let panel = panel_mod.status(machine_mod.ky11_d(machine))
+	println("")
+	println("PDP-11/40   KY11-D PROGRAMMER'S CONSOLE")
+	println("")
+	println("ADDRESS  " + _oct(panel[3], 6) + "    DATA  " + _oct(panel[4], 6))
+	println("SWITCH   " + _oct(panel[2], 6))
+	println("")
+	println("RUN " + _lamp(panel[5]) + "  PROC " + _lamp(panel[6]) + "  BUS " + _lamp(panel[7]) + "  CONSOLE " + _lamp(panel[8]) + "  USER " + _lamp(panel[9]) + "  VIRTUAL " + _lamp(panel[10]))
+	println("POWER " + to_str(panel[0]) + "    MODE " + to_str(panel[1]))
+	println("")
+	return true
+}
+
+let show_help = () {
+	println("KY11-D controls:")
+	println("  sw OCTAL      set 18-bit Switch register")
+	println("  load          operate LOAD ADRS")
+	println("  exam          operate EXAM")
+	println("  dep           operate DEP")
+	println("  start         operate START")
+	println("  cont          operate CONT")
+	println("  enable        set ENABLE/HALT to ENABLE")
+	println("  halt          set ENABLE/HALT to HALT")
+	println("  power|lock|off set OFF/POWER/LOCK")
+	println("Host presentation/control:")
+	println("  status | ^T   redraw current machine/console status")
+	println("  break  | ^C   request host break/suspend")
+	println("  quit   | ^D   leave host frontend")
+	println("  trace on|off  enable/disable structured observation")
+	println("  trace         show recorded events")
+	println("  help          show this help")
+	println("  show          alias for status")
+	return true
+}
+
+let _result = (result) {
+	if is_error(result) and equal(result[0], :dependency) {
+		let dependency = result[1]
+		let request = result[2]
+		if equal(dependency, :kd11_a_unibus_integration) and equal(shape(request), :unibus_request) {
+			if equal(request[0], :dati) {
+				println("EXAM " + _oct(request[1], 6) + " — KD11-A UNIBUS integration unavailable (Cut 4)")
+			} else {
+				println("DEP " + _oct(request[1], 6) + " <- " + _oct(request[2], 6) + " — KD11-A UNIBUS integration unavailable (Cut 4)")
+			}
+			return result
+		}
+		if equal(dependency, :kd11_a_execution) {
+			println("KD11-A execution unavailable (Cut 4): " + inspect(request))
+			return result
+		}
+	}
+	if is_error(result) or equal(shape(result), :dependency) {
+		println(inspect(result))
+	}
+	return result
+}
+
+let execute = (machine, machine_mod, line) {
+	let clean = line |> str.trim()
+	if equal(clean, "") {
+		return true
+	}
+	let parts = clean |> str.split(" ")
+	let cmd = parts[0] |> str.lower()
+	match cmd {
+		"sw" {
+			if not equal(length(parts), 2) {
+				println("usage: sw OCTAL")
+			} else {
+				let value = number.from_base(parts[1], 8)
+				_result(machine_mod.set_switch(machine, value))
+			}
+		}
+		"load" {
+			_result(machine_mod.press(machine, :load_adrs))
+		}
+		"exam" {
+			_result(machine_mod.press(machine, :exam))
+		}
+		"dep" {
+			_result(machine_mod.press(machine, :dep))
+		}
+		"start" {
+			_result(machine_mod.press(machine, :start))
+		}
+		"cont" {
+			_result(machine_mod.press(machine, :cont))
+		}
+		"enable" {
+			_result(machine_mod.set_enable_halt(machine, :enable))
+		}
+		"halt" {
+			_result(machine_mod.set_enable_halt(machine, :halt))
+		}
+		"power" {
+			_result(machine_mod.set_power(machine, :power))
+		}
+		"lock" {
+			_result(machine_mod.set_power(machine, :lock))
+		}
+		"off" {
+			_result(machine_mod.set_power(machine, :off))
+		}
+		"show" {
+			return [@terminal, :status]
+		}
+		"status" {
+			return [@terminal, :status]
+		}
+		"break" {
+			return [@terminal, :break]
+		}
+		"trace" {
+			let observer = machine_mod.observer(machine)
+			if equal(length(parts), 2) and equal(parts[1], "on") {
+				observer_mod.set_enabled(observer, true)
+				println("trace on")
+			} else {
+				if equal(length(parts), 2) and equal(parts[1], "off") {
+					observer_mod.set_enabled(observer, false)
+					println("trace off")
+				} else {
+					let events = observer_mod.events(observer)
+					let i = 0
+					while i < length(events) {
+						println(inspect(events[i]))
+						i = i + 1
+					}
+				}
+			}
+		}
+		"help" {
+			show_help()
+		}
+		"quit" {
+			return [@terminal, :quit]
+		}
+		_ {
+			println("unknown host command; type help")
+		}
+	}
+	return true
+}
+
+let control_command = (code) {
+	match code {
+		3 {
+			return "break"
+		}
+		20 {
+			return "status"
+		}
+		4 {
+			return "quit"
+		}
+		_ {
+			return []
+		}
+	}
+}
+
+# Read a command from a real terminal in raw mode. Control keys are host
+# frontend shortcuts and never enter the KY11-D/KD11-A hardware contracts.
+let read_command_raw = () {
+	let line = ""
+	while true {
+		let data = io.read(:stdin, 1)
+		if equal(shape(data), :end) {
+			return [@terminal, :quit]
+		}
+		if is_error(data) {
+			return data
+		}
+		let code = data[0]
+		let control = control_command(code)
+		if not equal(control, []) {
+			if equal(control, "break") {
+				io.write(:stdout, "^C\n")
+			}
+			if equal(control, "status") {
+				io.write(:stdout, "^T\n")
+			}
+			if equal(control, "quit") {
+				io.write(:stdout, "^D\n")
+			}
+			return control
+		}
+		if equal(code, 10) or equal(code, 13) {
+			io.write(:stdout, "\n")
+			return line
+		}
+		if equal(code, 8) or equal(code, 127) {
+			if length(line) > 0 {
+				line = str.substring(line, 0, length(line) - 1)
+				io.write(:stdout, "\b \b")
+			}
+		} else {
+			if code >= 32 and code < 127 {
+				let ch = to_str(chr(code))
+				line = line + ch
+				io.write(:stdout, ch)
+			}
+		}
+	}
+}
+
+let enter_raw = () {
+	if term.is(:stdin) {
+		return term.raw(:stdin)
+	}
+	return [@terminal_state, :line_mode]
+}
+
+let leave_raw = (state) {
+	if equal(shape(state), :terminal_state) and equal(state[0], :line_mode) {
+		return true
+	}
+	return term.restore(state)
+}
+
+export(:render, :show_help, :execute, :control_command, :read_command_raw, :enter_raw, :leave_raw)

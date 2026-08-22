@@ -1,0 +1,149 @@
+package "pdp11_40_ky11_d_005"
+
+let store = import("store")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+
+let S_CONTROL = 0
+let S_ADDRESS = 1
+let S_DATA = 2
+let S_RUN = 3
+let S_PROC = 4
+let S_BUS = 5
+let S_CONSOLE = 6
+let S_USER = 7
+let S_VIRTUAL = 8
+let S_OBSERVER = 9
+let S_WORDS = 10
+
+let MAX18 = 262143
+let MAX16 = 65535
+
+let _valid_unsigned = (value, maximum) {
+	return equal(type(value), :number) and equal(value, truncate(value)) and (value >= 0) and (value <= maximum)
+}
+
+let _event = (panel, kind, detail) {
+	observer_mod.emit(store.get(panel, S_OBSERVER), [@event, :ky11d, kind, detail])
+}
+
+let new = (observer) {
+	let panel = store.new(S_WORDS)
+	store.set(panel, S_CONTROL, sm.new())
+	store.set(panel, S_ADDRESS, 0)
+	store.set(panel, S_DATA, 0)
+	store.set(panel, S_RUN, true)
+	store.set(panel, S_PROC, false)
+	store.set(panel, S_BUS, false)
+	store.set(panel, S_CONSOLE, true)
+	store.set(panel, S_USER, false)
+	store.set(panel, S_VIRTUAL, false)
+	store.set(panel, S_OBSERVER, observer)
+	return panel
+}
+
+let _step = (panel, transition_event) {
+	let before = store.get(panel, S_CONTROL)
+	let transition = sm.transition(before, transition_event)
+	let after = transition[0]
+	let result = transition[1]
+	let effects = transition[2]
+	store.set(panel, S_CONTROL, after)
+	_event(panel, :transition, [transition_event, before, after, result])
+	if (length(effects) > 0) and equal(effects[0], :clear_indicators) {
+		store.set(panel, S_RUN, false)
+		store.set(panel, S_PROC, false)
+		store.set(panel, S_BUS, false)
+		store.set(panel, S_CONSOLE, false)
+	}
+	return result
+}
+
+let set_power = (panel, position) {
+	let result = _step(panel, [@power, position])
+	if not is_error(result) {
+		_event(panel, :power, position)
+	}
+	return result
+}
+
+# The physical Switch register remains available in LOCK.
+let set_switch = (panel, value) {
+	let result = _step(panel, [@switch, value])
+	if not is_error(result) {
+		_event(panel, :switch, value)
+	}
+	return result
+}
+
+let switch_value = (panel) {
+	return sm.switch_value(store.get(panel, S_CONTROL))
+}
+
+let set_enable_halt = (panel, position) {
+	let result = _step(panel, [@enable_halt, position])
+	if not is_error(result) {
+		_event(panel, :mode, position)
+	}
+	return result
+}
+
+let press = (panel, action) {
+	let result = _step(panel, [@press, action])
+	if not is_error(result) {
+		_event(panel, :action, [action, switch_value(panel)])
+	}
+	return result
+}
+
+# Processor-driven presentation inputs. KY11-D does not derive these values.
+let drive_display = (panel, address, data) {
+	if not _valid_unsigned(address, MAX18) or not _valid_unsigned(data, MAX16) {
+		return [@error, :ky11d, "invalid processor display value"]
+	}
+	store.set(panel, S_ADDRESS, address)
+	store.set(panel, S_DATA, data)
+	_event(panel, :display, [address, data])
+	return true
+}
+
+let drive_indicators = (panel, run, proc, bus, console, user, virtual) {
+	store.set(panel, S_RUN, run)
+	store.set(panel, S_PROC, proc)
+	store.set(panel, S_BUS, bus)
+	store.set(panel, S_CONSOLE, console)
+	store.set(panel, S_USER, user)
+	store.set(panel, S_VIRTUAL, virtual)
+	_event(panel, :indicators, [run, proc, bus, console, user, virtual])
+	return true
+}
+
+let status = (panel) {
+	let control = store.get(panel, S_CONTROL)
+	return [
+		@ky11d_status,
+		sm.power(control),
+		sm.enable_halt(control),
+		sm.switch_value(control),
+		store.get(panel, S_ADDRESS),
+		store.get(panel, S_DATA),
+		store.get(panel, S_RUN),
+		store.get(panel, S_PROC),
+		store.get(panel, S_BUS),
+		store.get(panel, S_CONSOLE),
+		store.get(panel, S_USER),
+		store.get(panel, S_VIRTUAL)
+	]
+}
+
+export(
+	:new,
+	:set_power,
+	:set_switch,
+	:switch_value,
+	:set_enable_halt,
+	:press,
+	:drive_display,
+	:drive_indicators,
+	:status
+)

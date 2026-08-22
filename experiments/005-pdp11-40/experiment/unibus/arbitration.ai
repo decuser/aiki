@@ -1,0 +1,140 @@
+package "pdp11_40_unibus_arbitration_005"
+
+# request = [@bus_request, device, level, order]
+# state = [phase, pending, grantee, level, last_grant]
+let new = () {
+	return [@unibus_arb_state, :idle, [], :none, :none, :none]
+}
+
+let phase = (s) {
+	return s[0]
+}
+
+let pending = (s) {
+	return s[1]
+}
+
+let grantee = (s) {
+	return s[2]
+}
+
+let level = (s) {
+	return s[3]
+}
+
+let last_grant = (s) {
+	return s[4]
+}
+
+let _rank = (l) {
+	match l {
+		:npr {
+			return 5
+		}
+		:br7 {
+			return 4
+		}
+		:br6 {
+			return 3
+		}
+		:br5 {
+			return 2
+		}
+		:br4 {
+			return 1
+		}
+		_ {
+			return 0
+		}
+	}
+}
+
+let _valid = (l) {
+	return _rank(l) > 0
+}
+
+let _err = (s, msg) {
+	return [@transition, s, [@error, :unibus_arbitration, msg]]
+}
+
+let _winner = (items) {
+	if empty(items) {
+		return :none
+	}
+	let win = items[0]
+	let i = 1
+	while i < length(items) {
+		let x = items[i]
+		if (_rank(x[1]) > _rank(win[1])) or (equal(_rank(x[1]), _rank(win[1])) and (x[2] < win[2])) {
+			win = x
+		}
+		i = i + 1
+	}
+	return win
+}
+
+let _without = (items, device) {
+	let out = []
+	let i = 0
+	while i < length(items) {
+		if not equal(items[i][0], device) {
+			out = append(out, items[i])
+		}
+		i = i + 1
+	}
+	return out
+}
+
+let transition = (s, event) {
+	match event {
+		[@request, device, l, order] {
+			if not _valid(l) {
+				return _err(s, "request level must be NPR or BR7..BR4")
+			}
+			let p = _without(pending(s), device)
+			p = append(p, [@bus_request, device, l, order])
+			return [@transition, [@unibus_arb_state, phase(s), p, grantee(s), level(s), last_grant(s)], [@request_pending, device, l]]
+		}
+		[@issue_grant] {
+			if not equal(phase(s), :idle) {
+				return _err(s, "grant already in progress")
+			}
+			let w = _winner(pending(s))
+			if equal(w, :none) {
+				return _err(s, "no pending bus request")
+			}
+			return [@transition, [@unibus_arb_state, :grant_asserted, pending(s), w[0], w[1], last_grant(s)], [@grant, w[0], w[1]]]
+		}
+		[@sack, device] {
+			if not equal(phase(s), :grant_asserted) or not equal(device, grantee(s)) {
+				return _err(s, "SACK must acknowledge current grant")
+			}
+			return [@transition, [@unibus_arb_state, :sack, pending(s), grantee(s), level(s), last_grant(s)], [@sack, device]]
+		}
+		[@current_master_release] {
+			if not equal(phase(s), :sack) {
+				return _err(s, "current master release requires SACK")
+			}
+			return [@transition, [@unibus_arb_state, :bus_free, pending(s), grantee(s), level(s), last_grant(s)], [@bus_free]]
+		}
+		[@acquire, device] {
+			if not equal(phase(s), :bus_free) or not equal(device, grantee(s)) {
+				return _err(s, "BBSY acquisition requires granted free bus")
+			}
+			return [@transition, [@unibus_arb_state, :master, pending(s), grantee(s), level(s), last_grant(s)], [@bbsy, device, true]]
+		}
+		[@release, device] {
+			if not equal(phase(s), :master) or not equal(device, grantee(s)) {
+				return _err(s, "only current bus master may release BBSY")
+			}
+			let p = _without(pending(s), device)
+			let last = [@grant, device, level(s)]
+			return [@transition, [@unibus_arb_state, :idle, p, :none, :none, last], [@bbsy, device, false]]
+		}
+		_ {
+			return _err(s, "unknown UNIBUS arbitration event")
+		}
+	}
+}
+
+export(:new, :phase, :pending, :grantee, :level, :last_grant, :transition)
