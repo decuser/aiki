@@ -1,0 +1,190 @@
+package "pdp11_40_kd11_a_state_machine_005"
+
+let number = import("number")
+
+let O160000 = number.from_base("160000", 8)
+let O177777 = number.from_base("177777", 8)
+let O600000 = number.from_base("600000", 8)
+let O777570 = number.from_base("777570", 8)
+let O777700 = number.from_base("777700", 8)
+let O777707 = number.from_base("777707", 8)
+let SIXTEEN = 65536
+
+let new = () {
+	return [@kd11a_control_state, :console, :halt, 0, :none, :none]
+}
+
+let execution = (state) {
+	return state[0]
+}
+
+let enable_halt = (state) {
+	return state[1]
+}
+
+let adrsc = (state) {
+	return state[2]
+}
+
+let last_manual = (state) {
+	return state[3]
+}
+
+let pending = (state) {
+	return state[4]
+}
+
+let _state = (execution_state, mode, address, last, pending_request) {
+	return [@kd11a_control_state, execution_state, mode, address, last, pending_request]
+}
+
+let _low16 = (value) {
+	return value - (truncate(value / SIXTEEN) * SIXTEEN)
+}
+
+# Base PDP-11/40 physical projection with KT11-D absent.
+let _base_physical = (value) {
+	let low = _low16(value)
+	if (low >= O160000) and (low <= O177777) {
+		return low + O600000
+	}
+	return low
+}
+
+let _processor_register_address = (value) {
+	return (value >= O777700) and (value <= O777707)
+}
+
+let _transfer_address = (value) {
+	if _processor_register_address(value) {
+		return value
+	}
+	return truncate(value / 2) * 2
+}
+
+# Pure manual-address transition. Returns [next R(ADRSC), transfer address].
+let _manual_address = (state, operation) {
+	let address = adrsc(state)
+	if equal(last_manual(state), operation) {
+		if _processor_register_address(address) {
+			address = address + 1
+		} else {
+			address = _transfer_address(address) + 2
+		}
+	}
+	return [address, _transfer_address(address)]
+}
+
+# Pure KD11-A console-control transition.
+# Returns [@transition, next_state, result].
+let transition = (state, event) {
+	match event {
+		[@enable_halt, position] {
+			let next = _state(execution(state), position, adrsc(state), last_manual(state), pending(state))
+			if equal(position, :halt) and equal(execution(state), :running) {
+				let request = [@cpu_request, :halt_after_instruction]
+				next = _state(execution(state), position, adrsc(state), last_manual(state), request)
+				return [@transition, next, request]
+			}
+			return [@transition, next, [@cpu_control, :enable_halt, position]]
+		}
+		[@request_complete, observed] {
+			if not equal(observed, :console) and not equal(observed, :running) and not equal(observed, :waiting) {
+				return [
+					@transition,
+					state,
+					[@error, :kd11a, "execution state must be :console, :running, or :waiting"]
+				]
+			}
+			let next = _state(observed, enable_halt(state), adrsc(state), last_manual(state), :none)
+			return [@transition, next, true]
+		}
+		[@execution_observed, observed] {
+			if not equal(observed, :console) and not equal(observed, :running) and not equal(observed, :waiting) {
+				return [
+					@transition,
+					state,
+					[@error, :kd11a, "execution state must be :console, :running, or :waiting"]
+				]
+			}
+			let next = _state(observed, enable_halt(state), adrsc(state), last_manual(state), pending(state))
+			return [@transition, next, true]
+		}
+		[@action, :load_adrs, switch_value] {
+			let address = _base_physical(switch_value)
+			let next = _state(execution(state), enable_halt(state), address, :load, pending(state))
+			return [@transition, next, [@console_complete, :load_adrs, address, _low16(switch_value)]]
+		}
+		[@action, :exam, _] {
+			let manual = _manual_address(state, :exam)
+			let request = [@unibus_request, :dati, manual[1]]
+			let next = _state(execution(state), enable_halt(state), manual[0], :exam, request)
+			return [@transition, next, request]
+		}
+		[@action, :dep, switch_value] {
+			let manual = _manual_address(state, :dep)
+			let request = [@unibus_request, :dato, manual[1], _low16(switch_value)]
+			let next = _state(execution(state), enable_halt(state), manual[0], :dep, request)
+			return [@transition, next, request]
+		}
+		[@action, :start, _] {
+			if equal(execution(state), :running) {
+				return [@transition, state, [@cpu_control, :no_effect, :start_while_running]]
+			}
+			let request = [@cpu_request, :start, :init, adrsc(state), :run]
+			if equal(enable_halt(state), :halt) {
+				request = [@cpu_request, :start, :init, adrsc(state), :clear_only]
+			}
+			let next = _state(
+				execution(state),
+				enable_halt(state),
+				adrsc(state),
+				last_manual(state),
+				request
+			)
+			return [@transition, next, request]
+		}
+		[@action, :cont, _] {
+			if equal(execution(state), :running) {
+				return [@transition, state, [@cpu_control, :no_effect, :continue_while_running]]
+			}
+			let request = [@cpu_request, :continue, :resume]
+			if equal(enable_halt(state), :halt) {
+				request = [@cpu_request, :continue, :single_instruction]
+			}
+			let next = _state(
+				execution(state),
+				enable_halt(state),
+				adrsc(state),
+				last_manual(state),
+				request
+			)
+			return [@transition, next, request]
+		}
+		[@exam_complete, address, data] {
+			let next = _state(execution(state), enable_halt(state), adrsc(state), last_manual(state), :none)
+			return [@transition, next, [@console_complete, :exam, address, data]]
+		}
+		[@exam_timeout, address] {
+			let next = _state(execution(state), enable_halt(state), adrsc(state), last_manual(state), :none)
+			return [@transition, next, [@console_complete, :exam_timeout, address, O777570]]
+		}
+		[@dep_complete, address, data] {
+			let next = _state(execution(state), enable_halt(state), adrsc(state), last_manual(state), :none)
+			return [@transition, next, [@console_complete, :dep, address, data]]
+		}
+		_ {
+			return [@transition, state, [@error, :kd11a, "unknown KD11-A console-control event"]]
+		}
+	}
+}
+
+export(
+	:new,
+	:execution,
+	:enable_halt,
+	:adrsc,
+	:last_manual,
+	:pending,
+	:transition
+)

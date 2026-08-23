@@ -1,0 +1,209 @@
+package "state_machine/native"
+
+let store = import("store")
+let math = import("math/native")
+let bits = import("bits/native")
+
+# Reference realization. This intentionally uses ordinary Aiki values and
+# control flow so differential tests have an independent semantic oracle.
+# Transition rows may use the legacy 8-field form or the masked 9-field form:
+# [state,event,guard_slot,guard_mask,guard_value,next,ops,emit_code,emit_slot].
+# Ops may use the legacy [kind,slot,arg] form or [kind,a,b,c].
+let compile = (state_count, slot_count, initial_state, emit_capacity, transitions) {
+	[state_count, slot_count, initial_state, emit_capacity, transitions]
+}
+
+let new = (program, initial_slots, ...args) {
+	let bindings = []
+	if not empty(args) {
+		if not empty(rest(args)) {
+			return [@error, :arity, "new expects program, slots, and optional bindings"]
+		}
+		bindings = first(args)
+	}
+	let m = store.new(6)
+	store.set(m, 0, program)
+	store.set(m, 1, program[2])
+	store.set(m, 2, initial_slots)
+	store.set(m, 3, [])
+	store.set(m, 4, 0)
+	store.set(m, 5, bindings)
+	m
+}
+
+let _wrap16 = (n) {
+	math.modulo(n, 65536)
+}
+
+let _publish = (m, code, val) {
+	let program = store.get(m, 0)
+	let cap = program[3]
+	let out = store.get(m, 3)
+	if equal(cap, 0) or length(out) >= cap {
+		store.set(m, 4, store.get(m, 4) + 1)
+		return []
+	}
+	store.set(m, 3, append(out, [code, val]))
+	[]
+}
+
+let _replace = (xs, index, val) {
+	let out = []
+	let i = 0
+	while i < length(xs) {
+		if equal(i, index) {
+			out = append(out, val)
+		} else {
+			out = append(out, xs[i])
+		}
+		i = i + 1
+	}
+	out
+}
+
+let _masked_guard = (slots, t) {
+	let gs = t[2]
+	if gs < 0 {
+		return true
+	}
+	if equal(length(t), 8) {
+		return equal(slots[gs], t[3])
+	}
+	return equal(bits.bit_and(slots[gs], t[3]), t[4])
+}
+
+let _next_index = (t) {
+	if equal(length(t), 8) {
+		return 4
+	}
+	return 5
+}
+
+let _ops_index = (t) {
+	if equal(length(t), 8) {
+		return 5
+	}
+	return 6
+}
+
+let _emit_code_index = (t) {
+	if equal(length(t), 8) {
+		return 6
+	}
+	return 7
+}
+
+let _emit_slot_index = (t) {
+	if equal(length(t), 8) {
+		return 7
+	}
+	return 8
+}
+
+let _op4 = (op) {
+	if equal(length(op), 3) {
+		return [op[0], op[1], op[2], 0]
+	}
+	return op
+}
+
+let step = (m, event) {
+	let program = store.get(m, 0)
+	let state_now = store.get(m, 1)
+	let slots = store.get(m, 2)
+	let bindings = store.get(m, 5)
+	let transitions = program[4]
+	let i = 0
+	while i < length(transitions) {
+		let t = transitions[i]
+		if equal(t[0], state_now) and equal(t[1], event) and _masked_guard(slots, t) {
+			let ops = t[_ops_index(t)]
+			let j = 0
+			while j < length(ops) {
+				let op = _op4(ops[j])
+				let kind = op[0]
+				let a = op[1]
+				let b = op[2]
+				let c = op[3]
+				if equal(kind, 0) {
+					slots = _replace(slots, a, b)
+				} else if equal(kind, 1) {
+					slots = _replace(slots, a, _wrap16(slots[a] + b))
+				} else if equal(kind, 2) {
+					slots = _replace(slots, a, slots[c])
+				} else if equal(kind, 3) {
+					slots = _replace(slots, a, bits.bit_and(slots[a], b))
+				} else if equal(kind, 4) {
+					slots = _replace(slots, a, bits.bit_or(slots[a], b))
+				} else if equal(kind, 5) {
+					slots = _replace(slots, a, bits.bit_xor(slots[a], b))
+				} else if equal(kind, 6) {
+					slots = _replace(slots, a, _wrap16(bits.shl(slots[a], b)))
+				} else if equal(kind, 7) {
+					slots = _replace(slots, a, bits.shr(slots[a], b))
+				} else if equal(kind, 8) {
+					slots = _replace(slots, a, bindings[b][slots[c]])
+				} else if equal(kind, 9) {
+					let changed = _replace(bindings[b], slots[c], slots[a])
+					bindings = _replace(bindings, b, changed)
+					store.set(m, 5, bindings)
+				} else {
+					return [@error, :state_machine, "unknown operation"]
+				}
+				j = j + 1
+			}
+			store.set(m, 2, slots)
+			store.set(m, 1, t[_next_index(t)])
+			let ec = t[_emit_code_index(t)]
+			let es = t[_emit_slot_index(t)]
+			if ec >= 0 {
+				_publish(m, ec, slots[es])
+			}
+			return true
+		}
+		i = i + 1
+	}
+	return [@error, :transition, "no admitted transition"]
+}
+
+let run = (m, event, count) {
+	let i = 0
+	while i < count {
+		let r = step(m, event)
+		if is_error(r) {
+			return r
+		}
+		i = i + 1
+	}
+	count
+}
+
+let run_until = (m, event, count, stop_state) {
+	let i = 0
+	while (i < count) and not equal(state(m), stop_state) {
+		let r = step(m, event)
+		if is_error(r) {
+			return r
+		}
+		i = i + 1
+	}
+	return i
+}
+
+let state = (m) {
+	store.get(m, 1)
+}
+
+let slot = (m, i) {
+	store.get(m, 2)[i]
+}
+
+let outputs = (m) {
+	store.get(m, 3)
+}
+
+let dropped = (m) {
+	store.get(m, 4)
+}
+
+export(:compile, :new, :step, :run, :run_until, :state, :slot, :outputs, :dropped)

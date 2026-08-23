@@ -1,0 +1,245 @@
+let test = import("test")
+let number = import("number")
+let machine = import("../machine")
+let fixed = import("machine/ffi")
+let processor = import("../kd11_a/processor")
+let regs = import("../kd11_a/registers")
+let psw = import("../kd11_a/psw")
+let kt = import("./kt11_d")
+let sm = import("./state_machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let dato = (m, a, d) {
+	return machine.diagnostic_bus_cycle(m, :dato, oct(a), oct(d))
+}
+
+let dep = (m, a, d) {
+	return dato(m, a, d)
+}
+
+let start = (m, pc, sp, ps) {
+	let cpu = machine.kd11_a_processor(m)
+	let r = processor.registers(cpu)
+	regs.set_reg(r, regs.SP, fixed.word(oct(sp)))
+	regs.set_psw(r, fixed.word(oct(ps)))
+	processor.start(cpu, fixed.word(oct(pc)))
+	return cpu
+}
+
+let basic_map = (m) {
+	# Page 0 identity, full resident read/write.
+	dep(m, "001000", "012737")
+	dep(m, "001002", "000000")
+	dep(m, "001004", "172340")
+	dep(m, "001006", "012737")
+	dep(m, "001010", "077406")
+	dep(m, "001012", "172300")
+	return true
+}
+
+test.run("kernel page 7 maps virtual device page onto physical UNIBUS I/O page", () {
+	let m = machine.new_silent()
+	basic_map(m)
+	# KPAR7=7600, KPDR7=77406 before enabling relocation.
+	dep(m, "001014", "012737")
+	dep(m, "001016", "007600")
+	dep(m, "001020", "172356")
+	dep(m, "001022", "012737")
+	dep(m, "001024", "077406")
+	dep(m, "001026", "172316")
+	dep(m, "001030", "012737")
+	dep(m, "001032", "000001")
+	dep(m, "001034", "177572")
+	# MOV #101,@#177566 ; HALT
+	dep(m, "001036", "012737")
+	dep(m, "001040", "000101")
+	dep(m, "001042", "177566")
+	dep(m, "001044", "000000")
+	start(m, "001000", "001400", "000000")
+	let ran = machine.cpu_run(m, 32)
+	test.equal(processor.mode(machine.kd11_a_processor(m)), :halted)
+	let kl = machine.kl11(m)
+	let status = import("../kl11/kl11").status(kl)
+	test.equal(status[3], oct("101"))
+	test.equal(status[8], false)
+})
+
+
+test.run("nonresident access aborts through kernel virtual vector 000250 and freezes SR0/SR2", () {
+	let m = machine.new_silent()
+	basic_map(m)
+	# Enable; then MOV @#020000,R0 (page 1 remains nonresident).
+	dep(m, "001014", "012737")
+	dep(m, "001016", "000001")
+	dep(m, "001020", "177572")
+	dep(m, "001022", "013700")
+	dep(m, "001024", "020000")
+	dep(m, "001026", "000000")
+	# Segmentation-abort vector and a HALT handler.
+	dep(m, "000250", "001100")
+	dep(m, "000252", "000000")
+	dep(m, "001100", "000000")
+	start(m, "001000", "001400", "000000")
+	let ran = machine.cpu_run(m, 64)
+	let cpu = machine.kd11_a_processor(m)
+	test.equal(processor.mode(cpu), :halted)
+	test.equal(fixed.number(regs.pc(processor.registers(cpu))), oct("001102"))
+	let st = kt.status(machine.kt11_d(m))
+	test.equal((st[0] >= sm.SR0_NR), true)
+	test.equal(st[3], true)
+	test.equal(st[1], oct("001022"))
+})
+
+
+test.run("MFPI fetches final operand from previous User space", () {
+	let m = machine.new_silent()
+	basic_map(m)
+	# User page 0 -> physical 020000, full RW; then enable.
+	dep(m, "001014", "012737")
+	dep(m, "001016", "000200")
+	dep(m, "001020", "177640")
+	dep(m, "001022", "012737")
+	dep(m, "001024", "077406")
+	dep(m, "001026", "177600")
+	dep(m, "001030", "012737")
+	dep(m, "001032", "000001")
+	dep(m, "001034", "177572")
+	# MFPI (R0); MOV (SP)+,R1; HALT
+	dep(m, "001036", "006510")
+	dep(m, "001040", "012601")
+	dep(m, "001042", "000000")
+	# Previous User virtual 0 maps here.
+	dep(m, "020000", "012345")
+	let cpu = start(m, "001000", "001400", "030000")
+	let r = processor.registers(cpu)
+	regs.set_reg(r, regs.R0, fixed.word(0))
+	let ran = machine.cpu_run(m, 64)
+	test.equal(processor.mode(cpu), :halted)
+	test.equal(fixed.number(regs.reg(r, regs.R1)), oct("012345"))
+})
+
+
+test.run("MTPI stores current-stack word into previous User space", () {
+	let m = machine.new_silent()
+	basic_map(m)
+	# User page 0 -> physical 020000, full RW; then enable.
+	dep(m, "001014", "012737")
+	dep(m, "001016", "000200")
+	dep(m, "001020", "177640")
+	dep(m, "001022", "012737")
+	dep(m, "001024", "077406")
+	dep(m, "001026", "177600")
+	dep(m, "001030", "012737")
+	dep(m, "001032", "000001")
+	dep(m, "001034", "177572")
+	# MOV #054321,-(SP); MTPI (R0); HALT
+	dep(m, "001036", "012746")
+	dep(m, "001040", "054321")
+	dep(m, "001042", "006610")
+	dep(m, "001044", "000000")
+	let cpu = start(m, "001000", "001400", "030000")
+	let r = processor.registers(cpu)
+	regs.set_reg(r, regs.R0, fixed.word(0))
+	let ran = machine.cpu_run(m, 64)
+	test.equal(processor.mode(cpu), :halted)
+	let read = machine.diagnostic_bus_cycle(m, :dati, oct("020000"), 0)
+	test.equal(read[2], oct("054321"))
+})
+
+
+test.run("User HALT traps on kernel stack and preserves separate USP", () {
+	let m = machine.new_silent()
+	let mmu = machine.kt11_d(m)
+	# Kernel page 0 identity and User page 0 -> physical 020000.
+	kt.write_internal(mmu, sm.KPAR0, oct("000000"))
+	kt.write_internal(mmu, sm.KPDR0, oct("077406"))
+	kt.write_internal(mmu, sm.UPAR0, oct("000200"))
+	kt.write_internal(mmu, sm.UPDR0, oct("077406"))
+	kt.set_stack(mmu, :kernel, oct("001400"))
+	kt.write_internal(mmu, sm.SR0, 1)
+	# Reserved-instruction vector 10 -> kernel handler 001100.
+	dep(m, "000010", "001100")
+	dep(m, "000012", "000000")
+	dep(m, "001100", "000000")
+	# User virtual 0 maps to physical 020000 and contains HALT, which must trap.
+	dep(m, "020000", "000000")
+	let cpu = start(m, "000000", "000400", "170000")
+	let ran = machine.cpu_run(m, 32)
+	let r = processor.registers(cpu)
+	test.equal(processor.mode(cpu), :halted)
+	test.equal(fixed.number(regs.pc(r)), oct("001102"))
+	test.equal(fixed.number(regs.sp(r)), oct("001374"))
+	test.equal(kt.stack(mmu, :user), oct("000400"))
+	test.equal(psw.current_mode(regs.psw(r)), :kernel)
+})
+
+
+test.run("MFPI R6 pushes the hidden previous User stack pointer", () {
+	let m = machine.new_silent()
+	let mmu = machine.kt11_d(m)
+	kt.write_internal(mmu, sm.KPAR0, 0)
+	kt.write_internal(mmu, sm.KPDR0, oct("077406"))
+	kt.write_internal(mmu, sm.UPAR0, oct("000200"))
+	kt.write_internal(mmu, sm.UPDR0, oct("077406"))
+	kt.set_stack(mmu, :user, oct("000400"))
+	kt.write_internal(mmu, sm.SR0, 1)
+	# MFPI R6 ; MOV (SP)+,R1 ; HALT
+	dep(m, "001000", "006506")
+	dep(m, "001002", "012601")
+	dep(m, "001004", "000000")
+	let cpu = start(m, "001000", "001400", "030000")
+	let ran = machine.cpu_run(m, 16)
+	test.equal(processor.mode(cpu), :halted)
+	test.equal(fixed.number(regs.reg(processor.registers(cpu), regs.R1)), oct("000400"))
+	test.equal(kt.stack(mmu, :user), oct("000400"))
+})
+
+
+test.run("MTPI R6 writes the hidden previous User stack pointer", () {
+	let m = machine.new_silent()
+	let mmu = machine.kt11_d(m)
+	kt.write_internal(mmu, sm.KPAR0, 0)
+	kt.write_internal(mmu, sm.KPDR0, oct("077406"))
+	kt.write_internal(mmu, sm.UPAR0, oct("000200"))
+	kt.write_internal(mmu, sm.UPDR0, oct("077406"))
+	kt.set_stack(mmu, :user, oct("000400"))
+	kt.write_internal(mmu, sm.SR0, 1)
+	# MOV #000500,-(SP) ; MTPI R6 ; HALT
+	dep(m, "001000", "012746")
+	dep(m, "001002", "000500")
+	dep(m, "001004", "006606")
+	dep(m, "001006", "000000")
+	let cpu = start(m, "001000", "001400", "030000")
+	let ran = machine.cpu_run(m, 16)
+	test.equal(processor.mode(cpu), :halted)
+	test.equal(kt.stack(mmu, :user), oct("000500"))
+})
+
+
+test.run("User RTI restores CC and T but cannot change priority or modes", () {
+	let m = machine.new_silent()
+	let mmu = machine.kt11_d(m)
+	kt.write_internal(mmu, sm.KPAR0, 0)
+	kt.write_internal(mmu, sm.KPDR0, oct("077406"))
+	kt.write_internal(mmu, sm.UPAR0, oct("000200"))
+	kt.write_internal(mmu, sm.UPDR0, oct("077406"))
+	kt.write_internal(mmu, sm.SR0, 1)
+	# User virtual 000000 -> physical 020000: RTI.
+	dep(m, "020000", "000002")
+	# User virtual stack 000400 -> physical 020400. Try to return to Kernel
+	# priority zero with low five bits 017; KT11-D must preserve protected fields.
+	dep(m, "020400", "000100")
+	dep(m, "020402", "000017")
+	let cpu = start(m, "000000", "000400", "140340")
+	let stepped = machine.cpu_step_instruction(m)
+	let r = processor.registers(cpu)
+	test.equal(is_error(stepped), false)
+	test.equal(fixed.number(regs.pc(r)), oct("000100"))
+	test.equal(fixed.number(regs.psw(r)), oct("140357"))
+	test.equal(psw.current_mode(regs.psw(r)), :user)
+	test.equal(psw.previous_mode(regs.psw(r)), :kernel)
+	test.equal(psw.priority(regs.psw(r)), 7)
+})

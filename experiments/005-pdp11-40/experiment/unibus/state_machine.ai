@@ -1,0 +1,392 @@
+package "pdp11_40_unibus_state_machine_005"
+
+let MAX18 = 262143
+let MAX16 = 65535
+
+# [phase, master, cycle, address, data, msyn, ssyn, pause_master,
+#  dati, datip, dato, datob, timeouts]
+let new = () {
+	return [@unibus_tx_state, :idle, :none, :none, 0, 0, false, false, :none, 0, 0, 0, 0, 0]
+}
+
+let phase = (s) {
+	return s[0]
+}
+
+let master = (s) {
+	return s[1]
+}
+
+let cycle = (s) {
+	return s[2]
+}
+
+let address = (s) {
+	return s[3]
+}
+
+let data = (s) {
+	return s[4]
+}
+
+let msyn = (s) {
+	return s[5]
+}
+
+let ssyn = (s) {
+	return s[6]
+}
+
+let pause_master = (s) {
+	return s[7]
+}
+
+let counts = (s) {
+	return [@unibus_counts, s[8], s[9], s[10], s[11], s[12]]
+}
+
+let _valid_int = (v, max) {
+	return equal(type(v), :number) and equal(v, truncate(v)) and (v >= 0) and (v <= max)
+}
+
+let _valid_cycle = (v) {
+	return equal(v, :dati) or equal(v, :datip) or equal(v, :dato) or equal(v, :datob)
+}
+
+let _state = (p, m, c, a, d, my, sy, pm, s, timeout_inc) {
+	let dati = s[8]
+	let datip = s[9]
+	let dato = s[10]
+	let datob = s[11]
+	if equal(c, :dati) {
+		dati = dati + 1
+	}
+	if equal(c, :datip) {
+		datip = datip + 1
+	}
+	if equal(c, :dato) {
+		dato = dato + 1
+	}
+	if equal(c, :datob) {
+		datob = datob + 1
+	}
+	return [@unibus_tx_state, p, m, c, a, d, my, sy, pm, dati, datip, dato, datob, s[12] + timeout_inc]
+}
+
+let _same_counts = (p, m, c, a, d, my, sy, pm, s) {
+	return [@unibus_tx_state, p, m, c, a, d, my, sy, pm, s[8], s[9], s[10], s[11], s[12]]
+}
+
+let _err = (s, msg) {
+	return [@transition, s, [@error, :unibus_transaction, msg]]
+}
+
+let transition = (s, event) {
+	match event {
+		[@begin, m, c, a, d] {
+			if not equal(phase(s), :idle) {
+				return _err(s, "transaction already active")
+			}
+			if not _valid_cycle(c) {
+				return _err(s, "unknown transfer type")
+			}
+			if not _valid_int(a, MAX18) {
+				return _err(s, "UNIBUS address requires an unsigned 18-bit integer")
+			}
+			if not _valid_int(d, MAX16) {
+				return _err(s, "UNIBUS data requires an unsigned 16-bit integer")
+			}
+			if not equal(pause_master(s), :none) {
+				if not equal(m, pause_master(s)) or (not equal(c, :dato) and not equal(c, :datob)) {
+					return _err(s, "DATIP requires same-master DATO or DATOB next")
+				}
+			}
+			let next = _state(:waiting_ssyn, m, c, a, d, true, false, pause_master(s), s, 0)
+			return [@transition, next, [@bus_asserted, m, c, a, d]]
+		}
+		[@slave_ack, value] {
+			if not equal(phase(s), :waiting_ssyn) {
+				return _err(s, "SSYN requires waiting master")
+			}
+			let d = data(s)
+			if equal(cycle(s), :dati) or equal(cycle(s), :datip) {
+				if not _valid_int(value, MAX16) {
+					return _err(s, "slave data requires an unsigned 16-bit integer")
+				}
+				d = value
+			}
+			let next = _same_counts(
+				:slave_acknowledged,
+				master(s),
+				cycle(s),
+				address(s),
+				d,
+				true,
+				true,
+				pause_master(s),
+				s
+			)
+			return [@transition, next, [@slave_acknowledged, d]]
+		}
+		[@master_release] {
+			if not equal(phase(s), :slave_acknowledged) {
+				return _err(s, "master may release MSYN only after SSYN")
+			}
+			let next = _same_counts(
+				:master_released,
+				master(s),
+				cycle(s),
+				address(s),
+				data(s),
+				false,
+				true,
+				pause_master(s),
+				s
+			)
+			return [@transition, next, [@master_released]]
+		}
+		[@slave_release] {
+			if not equal(phase(s), :master_released) {
+				return _err(s, "slave may release SSYN only after MSYN")
+			}
+			let pm = :none
+			if equal(cycle(s), :datip) {
+				pm = master(s)
+			}
+			# A successful DATO(B) satisfies a prior DATIP obligation.
+			if (equal(cycle(s), :dato) or equal(cycle(s), :datob)) and not equal(pause_master(s), :none) {
+				pm = :none
+			}
+			let next = _same_counts(:idle, :none, :none, 0, 0, false, false, pm, s)
+			return [@transition, next, [@cycle_complete, master(s), cycle(s), address(s), data(s)]]
+		}
+		[@timeout, m] {
+			if not equal(phase(s), :waiting_ssyn) {
+				return _err(s, "timeout requires unresolved SSYN wait")
+			}
+			if not equal(m, master(s)) {
+				return _err(s, "timeout must be supplied by initiating master")
+			}
+			let next = [
+				@unibus_tx_state,
+				:idle,
+				:none,
+				:none,
+				0,
+				0,
+				false,
+				false,
+				pause_master(s),
+				s[8],
+				s[9],
+				s[10],
+				s[11],
+				s[12] + 1
+			]
+			return [@transition, next, [@bus_timeout, m, cycle(s), address(s)]]
+		}
+		_ {
+			return _err(s, "unknown UNIBUS transaction event")
+		}
+	}
+}
+
+# Derived silent-run macro transition. It is semantically equivalent to a
+# successful @begin -> @slave_ack -> @master_release -> @slave_release sequence,
+# but skips intermediate states that no observer/stepper can see.
+let complete_cycle = (s, m, c, a, d, slave_data) {
+	if not equal(phase(s), :idle) {
+		return _err(s, "transaction already active")
+	}
+	if not _valid_cycle(c) {
+		return _err(s, "unknown transfer type")
+	}
+	if not _valid_int(a, MAX18) or not _valid_int(d, MAX16) or not _valid_int(slave_data, MAX16) {
+		return _err(s, "UNIBUS macro-cycle requires admitted 18/16-bit values")
+	}
+	let prior_pause = pause_master(s)
+	if not equal(prior_pause, :none) {
+		if not equal(m, prior_pause) or (not equal(c, :dato) and not equal(c, :datob)) {
+			return _err(s, "DATIP requires same-master DATO or DATOB next")
+		}
+	}
+	let bus_data = d
+	if equal(c, :dati) or equal(c, :datip) {
+		bus_data = slave_data
+	}
+	let counted = _state(:idle, :none, :none, 0, 0, false, false, :none, s, 0)
+	let pm = :none
+	if equal(c, :datip) {
+		pm = m
+	}
+	if (equal(c, :dato) or equal(c, :datob)) and not equal(prior_pause, :none) {
+		pm = :none
+	}
+	let next = [
+		@unibus_tx_state,
+		:idle,
+		:none,
+		:none,
+		0,
+		0,
+		false,
+		false,
+		pm,
+		counted[8],
+		counted[9],
+		counted[10],
+		counted[11],
+		counted[12]
+	]
+	return [@transition, next, [@cycle_complete, m, c, a, bus_data]]
+}
+
+# Same macro-transition for a caller that already admitted cycle/address/data
+# widths. FAST KD11-A bus traffic reaches this only through its fixed-width bus
+# port and a decoded attachment. DATIP ownership remains enforced here.
+let complete_cycle_admitted = (s, m, c, a, d, slave_data) {
+	if not equal(phase(s), :idle) {
+		return _err(s, "transaction already active")
+	}
+	let prior_pause = pause_master(s)
+	if not equal(prior_pause, :none) {
+		if not equal(m, prior_pause) or (not equal(c, :dato) and not equal(c, :datob)) {
+			return _err(s, "DATIP requires same-master DATO or DATOB next")
+		}
+	}
+	let bus_data = d
+	if equal(c, :dati) or equal(c, :datip) {
+		bus_data = slave_data
+	}
+	let counted = _state(:idle, :none, :none, 0, 0, false, false, :none, s, 0)
+	let pm = :none
+	if equal(c, :datip) {
+		pm = m
+	}
+	let next = [
+		@unibus_tx_state,
+		:idle,
+		:none,
+		:none,
+		0,
+		0,
+		false,
+		false,
+		pm,
+		counted[8],
+		counted[9],
+		counted[10],
+		counted[11],
+		counted[12]
+	]
+	return [@transition, next, [@cycle_complete, m, c, a, bus_data]]
+}
+
+# Specialized admitted DATI completion for silent FAST fetch/read traffic.
+# Equivalent final state to complete_cycle_admitted(..., :dati, ...), with no
+# intermediate handshake state and no generic cycle discrimination.
+let complete_dati_admitted = (s, m, a, slave_data) {
+	if not equal(phase(s), :idle) {
+		return _err(s, "transaction already active")
+	}
+	if not equal(pause_master(s), :none) {
+		return _err(s, "DATIP requires same-master DATO or DATOB next")
+	}
+	let next = [
+		@unibus_tx_state,
+		:idle,
+		:none,
+		:none,
+		0,
+		0,
+		false,
+		false,
+		:none,
+		s[8] + 1,
+		s[9],
+		s[10],
+		s[11],
+		s[12]
+	]
+	return [@transition, next, [@cycle_complete, m, :dati, a, slave_data]]
+}
+
+# Batch form for a sequence of already-admitted successful DATIs in silent FAST
+# mode. Equivalent final state/counts to applying complete_dati_admitted count
+# times, with only the final address/data retained for observation after yield.
+let complete_dati_batch_admitted = (s, m, a, slave_data, count) {
+	if not equal(phase(s), :idle) {
+		return _err(s, "transaction already active")
+	}
+	if not equal(pause_master(s), :none) {
+		return _err(s, "DATIP requires same-master DATO or DATOB next")
+	}
+	let next = [
+		@unibus_tx_state,
+		:idle,
+		:none,
+		:none,
+		0,
+		0,
+		false,
+		false,
+		:none,
+		s[8] + count,
+		s[9],
+		s[10],
+		s[11],
+		s[12]
+	]
+	return [@transition, next, [@cycle_complete, m, :dati, a, slave_data]]
+}
+
+let complete_timeout = (s, m, c, a, d) {
+	if not equal(phase(s), :idle) {
+		return _err(s, "transaction already active")
+	}
+	if not _valid_cycle(c) or not _valid_int(a, MAX18) or not _valid_int(d, MAX16) {
+		return _err(s, "UNIBUS macro-timeout requires admitted values")
+	}
+	let prior_pause = pause_master(s)
+	if not equal(prior_pause, :none) {
+		if not equal(m, prior_pause) or (not equal(c, :dato) and not equal(c, :datob)) {
+			return _err(s, "DATIP requires same-master DATO or DATOB next")
+		}
+	}
+	let next = [
+		@unibus_tx_state,
+		:idle,
+		:none,
+		:none,
+		0,
+		0,
+		false,
+		false,
+		prior_pause,
+		s[8],
+		s[9],
+		s[10],
+		s[11],
+		s[12] + 1
+	]
+	return [@transition, next, [@bus_timeout, m, c, a]]
+}
+
+export(
+	:new,
+	:phase,
+	:master,
+	:cycle,
+	:address,
+	:data,
+	:msyn,
+	:ssyn,
+	:pause_master,
+	:counts,
+	:transition,
+	:complete_cycle,
+	:complete_cycle_admitted,
+	:complete_dati_admitted,
+	:complete_dati_batch_admitted,
+	:complete_timeout
+)

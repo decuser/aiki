@@ -1,0 +1,244 @@
+let views = import("../observe/views")
+let machine_mod = import("../machine")
+let test = import("test")
+let observer_mod = import("../observe/observer")
+let tx = import("./state_machine")
+let fabric = import("./fabric")
+let arb = import("./arbitration")
+let bus_mod = import("./unibus")
+
+let complete = (s, m, c, a, d, slave_data) {
+	let t = tx.transition(s, [@begin, m, c, a, d])
+	test.equal(is_error(t[1]), false)
+	t = tx.transition(t[0], [@slave_ack, slave_data])
+	test.equal(is_error(t[1]), false)
+	t = tx.transition(t[0], [@master_release])
+	test.equal(is_error(t[1]), false)
+	t = tx.transition(t[0], [@slave_release])
+	test.equal(is_error(t[1]), false)
+	return t[0]
+}
+
+test.run("UNIBUS exposes four distinct transfer types", () {
+	let s = tx.new()
+	s = complete(s, :cpu, :dati, 100, 0, 11)
+	s = complete(s, :cpu, :datip, 102, 0, 12)
+	s = complete(s, :cpu, :dato, 102, 13, 0)
+	s = complete(s, :cpu, :datob, 104, 14, 0)
+	let c = tx.counts(s)
+	test.equal(c[0], 1)
+	test.equal(c[1], 1)
+	test.equal(c[2], 1)
+	test.equal(c[3], 1)
+})
+
+
+test.run("MSYN SSYN handshake phases are explicit", () {
+	let s = tx.new()
+	let t = tx.transition(s, [@begin, :cpu, :dati, 100, 0])
+	test.equal(tx.phase(t[0]), :waiting_ssyn)
+	test.equal(tx.msyn(t[0]), true)
+	test.equal(tx.ssyn(t[0]), false)
+	t = tx.transition(t[0], [@slave_ack, 77])
+	test.equal(tx.phase(t[0]), :slave_acknowledged)
+	test.equal(tx.ssyn(t[0]), true)
+	t = tx.transition(t[0], [@master_release])
+	test.equal(tx.phase(t[0]), :master_released)
+	test.equal(tx.msyn(t[0]), false)
+	test.equal(tx.ssyn(t[0]), true)
+	t = tx.transition(t[0], [@slave_release])
+	test.equal(tx.phase(t[0]), :idle)
+	test.equal(tx.ssyn(t[0]), false)
+})
+
+
+test.run("premature master and slave release are rejected", () {
+	let s = tx.transition(tx.new(), [@begin, :cpu, :dati, 100, 0])[0]
+	test.equal(is_error(tx.transition(s, [@master_release])[1]), true)
+	let ack = tx.transition(s, [@slave_ack, 1])[0]
+	test.equal(is_error(tx.transition(ack, [@slave_release])[1]), true)
+})
+
+
+test.run("timeout belongs to initiating master and clears unresolved wait", () {
+	let s = tx.transition(tx.new(), [@begin, :dma, :dati, 100, 0])[0]
+	test.equal(tx.phase(s), :waiting_ssyn)
+	test.equal(is_error(tx.transition(s, [@timeout, :cpu])[1]), true)
+	let t = tx.transition(s, [@timeout, :dma])
+	test.equal(tx.phase(t[0]), :idle)
+	test.equal(tx.counts(t[0])[4], 1)
+})
+
+
+test.run("UNIBUS enforces 18-bit physical address bounds", () {
+	test.equal(is_error(tx.transition(tx.new(), [@begin, :cpu, :dati, -1, 0])[1]), true)
+	test.equal(is_error(tx.transition(tx.new(), [@begin, :cpu, :dati, 262144, 0])[1]), true)
+	test.equal(is_error(tx.transition(tx.new(), [@begin, :cpu, :dati, 262143, 0])[1]), false)
+})
+
+
+test.run("DATIP requires same-master DATO or DATOB next", () {
+	let s = complete(tx.new(), :cpu, :datip, 100, 0, 9)
+	test.equal(tx.pause_master(s), :cpu)
+	test.equal(is_error(tx.transition(s, [@begin, :dma, :dato, 100, 10])[1]), true)
+	test.equal(is_error(tx.transition(s, [@begin, :cpu, :dati, 100, 0])[1]), true)
+	let out = complete(s, :cpu, :dato, 100, 10, 0)
+	test.equal(tx.pause_master(out), :none)
+})
+
+
+test.run("fabric selects exactly one declared slave and misses cleanly", () {
+	let s = fabric.new()
+	s = fabric.transition(s, [@attach, :a, 100, 109])[0]
+	s = fabric.transition(s, [@attach, :b, 200, 209])[0]
+	test.equal(fabric.decode(s, 105)[0], :a)
+	test.equal(fabric.decode(s, 205)[0], :b)
+	test.equal(fabric.decode(s, 150), :none)
+})
+
+
+test.run("fabric rejects overlapping ranges and preserves order", () {
+	let s = fabric.new()
+	s = fabric.transition(s, [@attach, :near, 100, 109])[0]
+	s = fabric.transition(s, [@attach, :far, 200, 209])[0]
+	test.equal(is_error(fabric.transition(s, [@attach, :bad, 108, 120])[1]), true)
+	let xs = fabric.attachments(s)
+	test.equal(xs[0][0], :near)
+	test.equal(xs[1][0], :far)
+})
+
+
+test.run("INIT is a broadcast effect to every attachment", () {
+	let s = fabric.new()
+	s = fabric.transition(s, [@attach, :a, 100, 109])[0]
+	s = fabric.transition(s, [@attach, :b, 200, 209])[0]
+	let t = fabric.transition(s, [@init, true])
+	test.equal(fabric.init(t[0]), true)
+	test.equal(t[2], [[@init_delivery, :a], [@init_delivery, :b]])
+})
+
+
+test.run("AC LO and DC LO are represented without invented policy", () {
+	let s = fabric.transition(fabric.new(), [@ac_lo, true])[0]
+	s = fabric.transition(s, [@dc_lo, true])[0]
+	test.equal(fabric.ac_lo(s), true)
+	test.equal(fabric.dc_lo(s), true)
+})
+
+
+test.run("NPR outranks BR7 through BR4", () {
+	let s = arb.new()
+	s = arb.transition(s, [@request, :b4, :br4, 4])[0]
+	s = arb.transition(s, [@request, :b7, :br7, 3])[0]
+	s = arb.transition(s, [@request, :n, :npr, 9])[0]
+	let t = arb.transition(s, [@issue_grant])
+	test.equal(t[1], [@grant, :n, :npr])
+})
+
+
+test.run("equal BR priority resolves to nearest attachment order", () {
+	let s = arb.new()
+	s = arb.transition(s, [@request, :far, :br5, 8])[0]
+	s = arb.transition(s, [@request, :near, :br5, 2])[0]
+	test.equal(arb.transition(s, [@issue_grant])[1], [@grant, :near, :br5])
+})
+
+
+test.run("grant SACK bus-free BBSY release sequence is explicit", () {
+	let s = arb.transition(arb.new(), [@request, :disk, :npr, 2])[0]
+	let t = arb.transition(s, [@issue_grant])
+	test.equal(arb.phase(t[0]), :grant_asserted)
+	t = arb.transition(t[0], [@sack, :disk])
+	test.equal(arb.phase(t[0]), :sack)
+	t = arb.transition(t[0], [@current_master_release])
+	test.equal(arb.phase(t[0]), :bus_free)
+	t = arb.transition(t[0], [@acquire, :disk])
+	test.equal(arb.phase(t[0]), :master)
+	t = arb.transition(t[0], [@release, :disk])
+	test.equal(arb.phase(t[0]), :idle)
+	test.equal(empty(arb.pending(t[0])), true)
+})
+
+
+test.run("losing arbitration requests remain pending", () {
+	let s = arb.new()
+	s = arb.transition(s, [@request, :low, :br4, 1])[0]
+	s = arb.transition(s, [@request, :high, :br7, 2])[0]
+	let t = arb.transition(s, [@issue_grant])
+	t = arb.transition(t[0], [@sack, :high])
+	t = arb.transition(t[0], [@current_master_release])
+	t = arb.transition(t[0], [@acquire, :high])
+	t = arb.transition(t[0], [@release, :high])
+	test.equal(length(arb.pending(t[0])), 1)
+	test.equal(arb.pending(t[0])[0][0], :low)
+})
+
+
+test.run("UNIBUS wrapper observation is semantically neutral", () {
+	let silent = bus_mod.new(observer_mod.silent())
+	let recorded_observer = observer_mod.recording()
+	let traced = bus_mod.new(recorded_observer)
+	let a = bus_mod.begin(silent, :cpu, :dati, 100, 0)
+	let b = bus_mod.begin(traced, :cpu, :dati, 100, 0)
+	test.equal(a, b)
+	test.equal(length(observer_mod.events(recorded_observer)) > 0, true)
+})
+
+
+test.run("UNIBUS public status exposes monitor state only", () {
+	let b = bus_mod.new(observer_mod.silent())
+	bus_mod.attach(b, :fixture, 100, 109)
+	bus_mod.begin(b, :cpu, :dati, 100, 0)
+	let s = bus_mod.status(b)
+	test.equal(s[0], :waiting_ssyn)
+	test.equal(s[2], :dati)
+	test.equal(s[3], 100)
+	test.equal(length(s[17]), 1)
+})
+
+
+test.run("UNIBUS is an admitted tabbed device view", () {
+	let kinds = views.available()
+	test.equal(kinds[2], "unibus")
+	let m = machine_mod.new_silent()
+	test.equal(type(views.render(m, machine_mod, "unibus")), :string)
+})
+
+
+let invariant = import("./invariants")
+
+test.run("UNIBUS executable invariants hold across transaction phases", () {
+	let s = tx.new()
+	test.equal(invariant.transaction(s), true)
+	s = tx.transition(s, [@begin, :cpu, :dati, 100, 0])[0]
+	test.equal(invariant.transaction(s), true)
+	s = tx.transition(s, [@slave_ack, 1])[0]
+	test.equal(invariant.transaction(s), true)
+	s = tx.transition(s, [@master_release])[0]
+	test.equal(invariant.transaction(s), true)
+	s = tx.transition(s, [@slave_release])[0]
+	test.equal(invariant.transaction(s), true)
+})
+
+
+test.run("UNIBUS executable fabric and arbitration invariants hold", () {
+	let f = fabric.new()
+	f = fabric.transition(f, [@attach, :a, 100, 109])[0]
+	f = fabric.transition(f, [@attach, :b, 200, 209])[0]
+	test.equal(invariant.fabric_state(f), true)
+	let a = arb.new()
+	test.equal(invariant.arbitration(a), true)
+	a = arb.transition(a, [@request, :disk, :npr, 1])[0]
+	a = arb.transition(a, [@issue_grant])[0]
+	test.equal(invariant.arbitration(a), true)
+})
+
+
+test.run("UNIBUS intrinsic FAST store binding exposes admitted raw word store", () {
+	let m = machine_mod.new_silent()
+	let binding = bus_mod.fast_store_binding(machine_mod.unibus(m), 0)
+	test.equal(equal(binding, :none), false)
+	test.equal(binding[0], 0)
+	test.equal(binding[1], 65535)
+	test.equal(type(binding[2]), :store)
+})

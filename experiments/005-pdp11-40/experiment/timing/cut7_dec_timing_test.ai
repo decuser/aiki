@@ -1,0 +1,55 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let timing = import("./dec_timing")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let expect = (word, taken, ns, cycles) {
+	let t = timing.nominal(w(word), taken)
+	test.equal(shape(t), :dec_instruction_timing)
+	test.equal(timing.ns(t), ns)
+	test.equal(timing.memory_cycles(t), cycles)
+}
+
+test.run("DEC Appendix C timing anchors are represented exactly in ns", () {
+	# MOV #literal,R0: source mode 2 (.84 us) + MOV EF 1.46 us.
+	expect("012700", false, 2300, 1)
+	# INC R1 register: destination 0 + .99 us EF.
+	expect("005201", false, 990, 1)
+	# SOB has distinct taken/not-taken timings.
+	expect("077002", true, 2360, 1)
+	expect("077002", false, 2040, 1)
+	# HALT and RESET are explicit control timings.
+	expect("000000", false, 2420, 1)
+	expect("000005", false, 50000000, 1)
+	# Appendix C gives the KT11-D previous-space instructions fixed timings.
+	expect("006510", false, 3740, 2)
+	expect("006610", false, 3680, 2)
+	expect("106510", false, 3740, 2)
+	expect("106610", false, 3680, 2)
+})
+
+
+test.run("timing model refuses to invent omitted SPL timing", () {
+	let t = timing.nominal(w("000235"), false)
+	test.equal(shape(t), :dec_instruction_timing_unknown)
+	test.equal(t[0], :spl)
+})
+
+
+test.run("existing Cut 4 witness has 862000 ns nominal PDP-11/40 time", () {
+	let mov = timing.ns(timing.nominal(w("012700"), false))
+	let inc = timing.ns(timing.nominal(w("005201"), false))
+	let sob_taken = timing.ns(timing.nominal(w("077002"), true))
+	let sob_not = timing.ns(timing.nominal(w("077002"), false))
+	let halt = timing.ns(timing.nominal(w("000000"), false))
+	let total = mov + (256 * inc) + (255 * sob_taken) + sob_not + halt
+	test.equal(total, 862000)
+})

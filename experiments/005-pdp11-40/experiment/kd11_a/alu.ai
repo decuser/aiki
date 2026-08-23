@@ -1,0 +1,356 @@
+package "pdp11_40_kd11_a_alu_005"
+
+let fixed = import("machine/ffi")
+let number = import("number")
+let psw = import("./psw")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+# Parsed once at module load; octal constants never enter the instruction hot path.
+let O_0050 = oct("0050")
+let O_0051 = oct("0051")
+let O_0052 = oct("0052")
+let O_100000 = oct("100000")
+let O_000200 = oct("000200")
+let O_0053 = oct("0053")
+let O_077777 = oct("077777")
+let O_000177 = oct("000177")
+let O_0054 = oct("0054")
+let O_0055 = oct("0055")
+let O_177777 = oct("177777")
+let O_000377 = oct("000377")
+let O_0056 = oct("0056")
+let O_0057 = oct("0057")
+let O_0060 = oct("0060")
+let O_0061 = oct("0061")
+let O_0062 = oct("0062")
+let O_0063 = oct("0063")
+let O_0067 = oct("0067")
+
+let _nz_word = (p, r) {
+	return psw.set_nz_word(p, r)
+}
+
+let _nz_byte = (p, r) {
+	return psw.set_nz_byte(p, r)
+}
+
+# result shape: @alu result-word next-psw write?  Byte results live in low 8 bits.
+let mov = (p, src, byte) {
+	let r = src
+	if byte {
+		p = _nz_byte(p, r)
+	} else {
+		p = _nz_word(p, r)
+	}
+	p = psw.set_flag(p, psw.V, false)
+	return [@alu, r, p, true]
+}
+
+let cmp = (p, src, dst, byte) {
+	let a = src
+	let b = dst
+	if byte {
+		a = fixed.byte_to_word(fixed.low_byte(src))
+		b = fixed.byte_to_word(fixed.low_byte(dst))
+	}
+	let borrow = fixed.word_sub_borrow(b, a)
+	let r = fixed.word_sub(b, a)
+	if byte {
+		p = _nz_byte(p, r)
+	} else {
+		p = _nz_word(p, r)
+	}
+	let sign_bit = 15
+	if byte {
+		sign_bit = 7
+	}
+	let sb = fixed.word_bit(b, sign_bit)
+	let sa = fixed.word_bit(a, sign_bit)
+	let sr = fixed.word_bit(r, sign_bit)
+	p = psw.set_flag(p, psw.V, (not equal(sb, sa)) and (not equal(sb, sr)))
+	# PDP-11 subtraction C is set on borrow.
+	p = psw.set_flag(p, psw.C, borrow)
+	return [@alu, r, p, false]
+}
+
+let bit = (p, src, dst, byte) {
+	let r = fixed.word_and(src, dst)
+	if byte {
+		p = _nz_byte(p, r)
+	} else {
+		p = _nz_word(p, r)
+	}
+	p = psw.set_flag(p, psw.V, false)
+	return [@alu, r, p, false]
+}
+
+let bic = (p, src, dst, byte) {
+	let r = fixed.word_and(dst, fixed.word_not(src))
+	if byte {
+		r = fixed.byte_to_word(fixed.low_byte(r))
+		p = _nz_byte(p, r)
+	} else {
+		p = _nz_word(p, r)
+	}
+	p = psw.set_flag(p, psw.V, false)
+	return [@alu, r, p, true]
+}
+
+let bis = (p, src, dst, byte) {
+	let r = fixed.word_or(src, dst)
+	if byte {
+		r = fixed.byte_to_word(fixed.low_byte(r))
+		p = _nz_byte(p, r)
+	} else {
+		p = _nz_word(p, r)
+	}
+	p = psw.set_flag(p, psw.V, false)
+	return [@alu, r, p, true]
+}
+
+let add = (p, src, dst) {
+	let carry = fixed.word_add_carry(dst, src)
+	let r = fixed.word_add(dst, src)
+	p = _nz_word(p, r)
+	let sd = fixed.word_sign(dst)
+	let ss = fixed.word_sign(src)
+	let sr = fixed.word_sign(r)
+	p = psw.set_flag(p, psw.V, equal(sd, ss) and not equal(sd, sr))
+	p = psw.set_flag(p, psw.C, carry)
+	return [@alu, r, p, true]
+}
+
+let sub = (p, src, dst) {
+	let borrow = fixed.word_sub_borrow(dst, src)
+	let r = fixed.word_sub(dst, src)
+	p = _nz_word(p, r)
+	let sd = fixed.word_sign(dst)
+	let ss = fixed.word_sign(src)
+	let sr = fixed.word_sign(r)
+	p = psw.set_flag(p, psw.V, (not equal(sd, ss)) and (not equal(sd, sr)))
+	p = psw.set_flag(p, psw.C, borrow)
+	return [@alu, r, p, true]
+}
+
+let _mask_width = (value, byte) {
+	if byte {
+		return fixed.byte_to_word(fixed.low_byte(value))
+	}
+	return value
+}
+
+let _zero_width = (value, byte) {
+	if byte {
+		return fixed.byte_zero(fixed.low_byte(value))
+	}
+	return fixed.word_zero(value)
+}
+
+let _sign_width = (value, byte) {
+	if byte {
+		return fixed.word_bit(value, 7)
+	}
+	return fixed.word_sign(value)
+}
+
+let _nz = (p, value, byte) {
+	if byte {
+		return _nz_byte(p, value)
+	}
+	return _nz_word(p, value)
+}
+
+# Single-operand base KD11-A semantics. opcode is the low ten-bit group base
+# expressed as an octal number (0050, 0051, ... 0063, 0067).
+let single = (p, opcode, dst, byte) {
+	let d = _mask_width(dst, byte)
+	let r = d
+	let write = true
+	if equal(opcode, O_0050) {
+		r = fixed.word(0)
+		p = psw.set_flag(p, psw.N, false)
+		p = psw.set_flag(p, psw.Z, true)
+		p = psw.set_flag(p, psw.V, false)
+		p = psw.set_flag(p, psw.C, false)
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0051) {
+		r = _mask_width(fixed.word_not(d), byte)
+		p = _nz(p, r, byte)
+		p = psw.set_flag(p, psw.V, false)
+		p = psw.set_flag(p, psw.C, true)
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0052) {
+		r = _mask_width(fixed.word_add_small(d, 1), byte)
+		p = _nz(p, r, byte)
+		let ov = fixed.word_eq_number(r, O_100000)
+		if byte {
+			ov = fixed.word_eq_number(r, O_000200)
+		}
+		p = psw.set_flag(p, psw.V, ov)
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0053) {
+		r = _mask_width(fixed.word_sub_small(d, 1), byte)
+		p = _nz(p, r, byte)
+		let ov = fixed.word_eq_number(r, O_077777)
+		if byte {
+			ov = fixed.word_eq_number(r, O_000177)
+		}
+		p = psw.set_flag(p, psw.V, ov)
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0054) {
+		r = _mask_width(fixed.word_sub(fixed.word(0), d), byte)
+		p = _nz(p, r, byte)
+		let ov = fixed.word_eq_number(r, O_100000)
+		if byte {
+			ov = fixed.word_eq_number(r, O_000200)
+		}
+		p = psw.set_flag(p, psw.V, ov)
+		p = psw.set_flag(p, psw.C, not _zero_width(r, byte))
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0055) {
+		let cin = psw.c(p)
+		r = d
+		if cin {
+			r = _mask_width(fixed.word_add_small(d, 1), byte)
+		}
+		p = _nz(p, r, byte)
+		let ov = false
+		let cout = false
+		if cin {
+			ov = fixed.word_eq_number(d, O_077777)
+			cout = fixed.word_eq_number(d, O_177777)
+			if byte {
+				ov = fixed.word_eq_number(d, O_000177)
+				cout = fixed.word_eq_number(d, O_000377)
+			}
+		}
+		p = psw.set_flag(p, psw.V, ov)
+		p = psw.set_flag(p, psw.C, cout)
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0056) {
+		let cin = psw.c(p)
+		r = d
+		if cin {
+			r = _mask_width(fixed.word_sub_small(d, 1), byte)
+		}
+		p = _nz(p, r, byte)
+		let ov = fixed.word_eq_number(r, O_100000)
+		if byte {
+			ov = fixed.word_eq_number(r, O_000200)
+		}
+		p = psw.set_flag(p, psw.V, ov)
+		# DEC: C is cleared only when destination was zero and incoming C was one;
+		# otherwise it is set.
+		p = psw.set_flag(p, psw.C, not (cin and _zero_width(d, byte)))
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0057) {
+		p = _nz(p, d, byte)
+		p = psw.set_flag(p, psw.V, false)
+		p = psw.set_flag(p, psw.C, false)
+		return [@alu, d, p, false]
+	}
+	if equal(opcode, O_0060) {
+		let cin = psw.c(p)
+		let cout = fixed.word_bit(d, 0)
+		if byte {
+			r = fixed.word_shr(d, 1)
+			if cin {
+				r = fixed.word_set_bit(r, 7, true)
+			}
+			r = _mask_width(r, true)
+		} else {
+			r = fixed.word_shr(d, 1)
+			if cin {
+				r = fixed.word_set_bit(r, 15, true)
+			}
+		}
+		p = _nz(p, r, byte)
+		p = psw.set_flag(p, psw.C, cout)
+		p = psw.set_flag(p, psw.V, not equal(_sign_width(r, byte), cout))
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0061) {
+		let cin = psw.c(p)
+		let sign_bit = 15
+		if byte {
+			sign_bit = 7
+		}
+		let cout = fixed.word_bit(d, sign_bit)
+		r = _mask_width(fixed.word_shl(d, 1), byte)
+		if cin {
+			r = fixed.word_set_bit(r, 0, true)
+		}
+		p = _nz(p, r, byte)
+		p = psw.set_flag(p, psw.C, cout)
+		p = psw.set_flag(p, psw.V, not equal(_sign_width(r, byte), cout))
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0062) {
+		let cout = fixed.word_bit(d, 0)
+		let sign = _sign_width(d, byte)
+		r = fixed.word_shr(d, 1)
+		let sign_bit = 15
+		if byte {
+			sign_bit = 7
+		}
+		if sign {
+			r = fixed.word_set_bit(r, sign_bit, true)
+		}
+		r = _mask_width(r, byte)
+		p = _nz(p, r, byte)
+		p = psw.set_flag(p, psw.C, cout)
+		p = psw.set_flag(p, psw.V, not equal(_sign_width(r, byte), cout))
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0063) {
+		let sign_bit = 15
+		if byte {
+			sign_bit = 7
+		}
+		let cout = fixed.word_bit(d, sign_bit)
+		r = _mask_width(fixed.word_shl(d, 1), byte)
+		p = _nz(p, r, byte)
+		p = psw.set_flag(p, psw.C, cout)
+		p = psw.set_flag(p, psw.V, not equal(_sign_width(r, byte), cout))
+		return [@alu, r, p, write]
+	}
+	if equal(opcode, O_0067) {
+		r = fixed.word(0)
+		if psw.n(p) {
+			r = fixed.word(O_177777)
+		}
+		p = _nz_word(p, r)
+		return [@alu, r, p, write]
+	}
+	return [@error, :kd11a_alu, "unknown single-operand operation"]
+}
+
+let swab = (p, dst) {
+	let r = fixed.with_low_byte(
+		fixed.with_high_byte(fixed.word(0), fixed.low_byte(dst)),
+		fixed.high_byte(dst)
+	)
+	p = _nz_byte(p, r)
+	p = psw.set_flag(p, psw.V, false)
+	p = psw.set_flag(p, psw.C, false)
+	return [@alu, r, p, true]
+}
+
+let xor = (p, src, dst) {
+	let r = fixed.word_xor(src, dst)
+	p = _nz_word(p, r)
+	p = psw.set_flag(p, psw.V, false)
+	return [@alu, r, p, true]
+}
+
+export(:mov, :cmp, :bit, :bic, :bis, :add, :sub, :single, :swab, :xor)

@@ -1,0 +1,99 @@
+package "pdp11_40_ky11_d_state_machine_005"
+
+let MAX18 = 262143
+
+let _valid_unsigned = (value, maximum) {
+	return equal(type(value), :number) and equal(value, truncate(value)) and (value >= 0) and (value <= maximum)
+}
+
+let new = () {
+	return [@ky11d_state, :power, :halt, 0]
+}
+
+let power = (state) {
+	return state[0]
+}
+
+let enable_halt = (state) {
+	return state[1]
+}
+
+let switch_value = (state) {
+	return state[2]
+}
+
+let _controls_available = (state) {
+	if equal(power(state), :off) {
+		return [@error, :console_power, "KY11-D power is off"]
+	}
+	if equal(power(state), :lock) {
+		return [@error, :console_lock, "KY11-D controls are locked"]
+	}
+	return true
+}
+
+# Pure KY11-D operator-state transition.
+# Returns [@transition, next_state, result, local_effects].
+let transition = (state, event) {
+	match event {
+		[@power, position] {
+			if not equal(position, :off) and not equal(position, :power) and not equal(position, :lock) {
+				return [
+					@transition,
+					state,
+					[@error, :ky11d, "power position must be :off, :power, or :lock"],
+					[]
+				]
+			}
+			let next = [@ky11d_state, position, enable_halt(state), switch_value(state)]
+			let effects = []
+			if equal(position, :off) {
+				effects = [:clear_indicators]
+			}
+			return [@transition, next, [@ky11d_signal, :power, position], effects]
+		}
+		[@switch, value] {
+			if not _valid_unsigned(value, MAX18) {
+				return [
+					@transition,
+					state,
+					[@error, :ky11d, "Switch register requires an unsigned 18-bit integer"],
+					[]
+				]
+			}
+			let next = [@ky11d_state, power(state), enable_halt(state), value]
+			return [@transition, next, true, []]
+		}
+		[@enable_halt, position] {
+			let allowed = _controls_available(state)
+			if is_error(allowed) {
+				return [@transition, state, allowed, []]
+			}
+			if not equal(position, :enable) and not equal(position, :halt) {
+				return [
+					@transition,
+					state,
+					[@error, :ky11d, "ENABLE/HALT position must be :enable or :halt"],
+					[]
+				]
+			}
+			let next = [@ky11d_state, power(state), position, switch_value(state)]
+			return [@transition, next, [@ky11d_signal, :enable_halt, position], []]
+		}
+		[@press, action] {
+			let allowed = _controls_available(state)
+			if is_error(allowed) {
+				return [@transition, state, allowed, []]
+			}
+			if not equal(action, :load_adrs) and not equal(action, :exam) and not equal(action, :dep) and not equal(action, :start) and not equal(action, :cont) {
+				return [@transition, state, [@error, :ky11d, "unknown KY11-D momentary control"], []]
+			}
+			return [@transition, state, [@ky11d_signal, :action, action, switch_value(state)], []]
+		}
+		_ {
+			return [@transition, state, [@error, :ky11d, "unknown KY11-D state-machine event"], []]
+		}
+	}
+}
+
+export(:new, :power, :enable_halt, :switch_value, :transition)

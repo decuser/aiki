@@ -1,0 +1,37 @@
+# state_machine - fixed-width state-machine semantics
+
+@func compile
+@template "compile(state_count, slot_count, initial_state, emit_capacity, transitions)"
+@help "Admits a fixed-width state-machine program."
+
+@func new
+@template "new(program, initial_slots, ...args)"
+@help "Creates a mutable machine instance; optional bindings are typed word stores."
+
+@func step
+@template "step(m, event)"
+@help "Executes one admitted transition for event."
+
+@func run
+@template "run(m, event, count)"
+@help "Executes count repeated events."
+
+@func run_until
+@template "run_until(m, event, count, stop_state)"
+@help "Executes up to count events, stopping when stop_state is reached."
+
+@func state
+@template "state(m)"
+@help "Returns the current numeric state id."
+
+@func slot
+@template "slot(m, i)"
+@help "Returns slot i as an Aiki number."
+
+@func outputs
+@template "outputs(m)"
+@help "Returns the bounded observed output snapshot."
+
+@func dropped
+@template "dropped(m)"
+@help "Returns the bounded-output drop count."

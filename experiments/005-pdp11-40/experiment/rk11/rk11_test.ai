@@ -1,0 +1,55 @@
+use("test")
+let file = import("file")
+let number = import("number")
+let bytes = import("bytes/ffi")
+let machine = import("../machine")
+let sm = import("./state_machine")
+let media = import("./media")
+
+let o = (text) {
+	return number.from_base(text, 8)
+}
+
+run("RK05 geometry is 203 cylinders, 2 surfaces, 12 sectors, 256 words", () {
+	equal(media.CYLINDERS, 203)
+	equal(media.SECTORS, 4872)
+	equal(media.PACK_BYTES, 2494464)
+})
+
+
+run("RK11 READ uses scheduled completion and NPR to deposit memory", () {
+	let m = machine.new_silent()
+	let p = file.temp()
+	file.delete(p)
+	equal(machine.rk11_attach(m, 0, p), true)
+	# Seed sector zero with four little-endian words.
+	let f = file.open(p, :read_write)
+	let raw = bytes.bytes_new([
+		o("345"),
+		o("024"),
+		o("143"),
+		o("175"),
+		o("377"),
+		o("001"),
+		0,
+		o("376")
+	])
+	file.write_at(f, 0, raw)
+	file.close(f)
+	# RKDA=0, RKBA=002000, RKWC=-4 (177774), READ+GO=000005.
+	machine.diagnostic_bus_cycle(m, :dato, sm.RKDA, 0)
+	machine.diagnostic_bus_cycle(m, :dato, sm.RKBA, o("002000"))
+	machine.diagnostic_bus_cycle(m, :dato, sm.RKWC, o("177774"))
+	machine.diagnostic_bus_cycle(m, :dato, sm.RKCS, o("000005"))
+	let before = machine.rk11_status(m)
+	is_true(before[7])
+	machine.advance_time(m, 30000000)
+	let after = machine.rk11_status(m)
+	is_false(after[7])
+	equal(after[1], 0)
+	equal(machine.diagnostic_bus_cycle(m, :dati, o("002000"), 0)[2], o("012345"))
+	equal(machine.diagnostic_bus_cycle(m, :dati, o("002002"), 0)[2], o("076543"))
+	equal(machine.diagnostic_bus_cycle(m, :dati, o("002004"), 0)[2], o("000777"))
+	equal(machine.diagnostic_bus_cycle(m, :dati, o("002006"), 0)[2], o("177000"))
+	file.delete(p)
+})

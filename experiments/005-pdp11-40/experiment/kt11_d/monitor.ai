@@ -1,0 +1,48 @@
+package "pdp11_40_kt11_d_monitor_005"
+
+let bits = import("bits")
+let kt = import("./kt11_d")
+let sm = import("./state_machine")
+let inst = import("../observe/instruments")
+
+let _flag = (value, mask) {
+	return not equal(bits.bit_and(value, mask), 0)
+}
+
+let _pdr = (value) {
+	let acf = bits.bit_and(value, sm.PDR_ACF_MASK)
+	let access = "NR"
+	if equal(acf, 2) {
+		access = "RO"
+	} else if equal(acf, 4) {
+		access = "IL"
+	} else if equal(acf, 6) {
+		access = "RW"
+	}
+	let direction = "UP"
+	if _flag(value, sm.PDR_ED) {
+		direction = "DN"
+	}
+	let plf = truncate(bits.bit_and(value, sm.PDR_PLF_MASK) / 256)
+	return access + " " + direction + " PLF " + inst.oct(plf, 3) + " W " + inst.lamp(_flag(value, sm.PDR_W))
+}
+
+let render = (device) {
+	let s = kt.status(device)
+	let r0 = s[0]
+	let text = "KT11-D  MEMORY MANAGEMENT\n"
+	text = text + "STATUS SR0 " + inst.oct(r0, 6) + " @777572   SR2 " + inst.oct(s[1], 6) + " @777576\n"
+	text = text + "       ENABLE " + inst.lamp(s[2]) + "   FROZEN " + inst.lamp(s[3]) + "\n"
+	text = text + "ABORT  NR " + inst.lamp(_flag(r0, sm.SR0_NR)) + "   PL " + inst.lamp(_flag(r0, sm.SR0_PL)) + "   RO " + inst.lamp(_flag(r0, sm.SR0_RO)) + "   MAINT " + inst.lamp(_flag(r0, sm.SR0_MAINT)) + "\n"
+	text = text + "LAST   VA " + inst.oct(s[4], 6) + " -> PA " + inst.oct(s[5], 6) + "   " + to_str(s[6]) + "   " + to_str(s[7]) + "\n"
+	text = text + "KSP " + inst.oct(s[14], 6) + "   USP " + inst.oct(s[15], 6) + "   TRANSLATIONS " + inst.oct(s[8], 6) + "   ABORTS " + inst.oct(s[9], 6) + "\n"
+	text = text + "PAGE   KPAR   KPDR                  UPAR   UPDR\n"
+	let i = 0
+	while i < 8 {
+		text = text + " " + inst.oct(i, 1) + "     " + inst.oct(s[10][i], 6) + " " + inst.oct(s[11][i], 6) + " " + _pdr(s[11][i]) + "   " + inst.oct(s[12][i], 6) + " " + inst.oct(s[13][i], 6) + "\n"
+		i = i + 1
+	}
+	return text
+}
+
+export(:render)

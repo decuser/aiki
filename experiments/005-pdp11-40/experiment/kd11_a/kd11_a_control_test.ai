@@ -1,0 +1,107 @@
+let test = import("test")
+let number = import("number")
+let observer_mod = import("../observe/observer")
+let control = import("./control")
+let sm = import("./state_machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+test.run("KD11-A owns LOAD ADRS and R(ADRSC)", () {
+	let c = control.new(observer_mod.silent())
+	test.equal(control.handle_action(c, :load_adrs, oct("160000")), [
+		@console_complete,
+		:load_adrs,
+		oct("760000"),
+		oct("160000")
+	])
+	test.equal(control.status(c)[2], oct("760000"))
+})
+
+
+test.run("KD11-A owns START and CONT semantics", () {
+	let c = control.new(observer_mod.silent())
+	control.handle_action(c, :load_adrs, oct("1000"))
+	test.equal(control.handle_action(c, :start, 0), [
+		@cpu_request,
+		:start,
+		:init,
+		oct("1000"),
+		:clear_only
+	])
+	control.set_enable_halt(c, :enable)
+	test.equal(control.handle_action(c, :start, 0), [@cpu_request, :start, :init, oct("1000"), :run])
+	test.equal(control.handle_action(c, :cont, 0), [@cpu_request, :continue, :resume])
+	control.set_enable_halt(c, :halt)
+	test.equal(control.handle_action(c, :cont, 0), [@cpu_request, :continue, :single_instruction])
+})
+
+
+test.run("START and CONT have no effect on observed running KD11-A", () {
+	let c = control.new(observer_mod.silent())
+	control.observe_execution_state(c, :running)
+	test.equal(control.handle_action(c, :start, 0), [@cpu_control, :no_effect, :start_while_running])
+	test.equal(control.handle_action(c, :cont, 0), [@cpu_control, :no_effect, :continue_while_running])
+})
+
+
+test.run("KD11-A owns EXAM and DEP sequencing", () {
+	let c = control.new(observer_mod.silent())
+	control.handle_action(c, :load_adrs, oct("1001"))
+	test.equal(control.handle_action(c, :exam, 0), [@unibus_request, :dati, oct("1000")])
+	test.equal(control.handle_action(c, :exam, 0), [@unibus_request, :dati, oct("1002")])
+	test.equal(control.handle_action(c, :dep, oct("77")), [
+		@unibus_request,
+		:dato,
+		oct("1002"),
+		oct("77")
+	])
+	test.equal(control.handle_action(c, :exam, 0), [@unibus_request, :dati, oct("1002")])
+})
+
+
+test.run("processor register console addresses increment by one", () {
+	let c = control.new(observer_mod.silent())
+	control.handle_action(c, :load_adrs, oct("177700"))
+	test.equal(control.handle_action(c, :exam, 0), [@unibus_request, :dati, oct("777700")])
+	test.equal(control.handle_action(c, :exam, 0), [@unibus_request, :dati, oct("777701")])
+	test.equal(control.handle_action(c, :exam, 0), [@unibus_request, :dati, oct("777702")])
+})
+
+
+test.run("KD11-A CONT transition is pure and exposes pending single-step request", () {
+	let before = sm.new()
+	let transition = sm.transition(before, [@action, :cont, 0])
+	test.equal(sm.pending(before), :none)
+	test.equal(transition[1], [@cpu_request, :continue, :single_instruction])
+	test.equal(sm.pending(transition[0]), transition[1])
+})
+
+
+test.run("KD11-A ENABLE then CONT yields resume through explicit transitions", () {
+	let initial = sm.new()
+	let enabled = sm.transition(initial, [@enable_halt, :enable])[0]
+	let transition = sm.transition(enabled, [@action, :cont, 0])
+	test.equal(sm.enable_halt(enabled), :enable)
+	test.equal(transition[1], [@cpu_request, :continue, :resume])
+})
+
+
+test.run("KD11-A running START is a state-preserving no-effect transition", () {
+	let running = sm.transition(sm.new(), [@execution_observed, :running])[0]
+	let transition = sm.transition(running, [@action, :start, 0])
+	test.equal(transition[0], running)
+	test.equal(transition[1], [@cpu_control, :no_effect, :start_while_running])
+})
+
+
+test.run("KD11-A manual-address progression is visible in state", () {
+	let loaded = sm.transition(sm.new(), [@action, :load_adrs, oct("1001")])[0]
+	let first = sm.transition(loaded, [@action, :exam, 0])
+	let second = sm.transition(first[0], [@action, :exam, 0])
+	test.equal(first[1], [@unibus_request, :dati, oct("1000")])
+	test.equal(sm.adrsc(first[0]), oct("1001"))
+	test.equal(second[1], [@unibus_request, :dati, oct("1002")])
+	test.equal(sm.adrsc(second[0]), oct("1002"))
+})

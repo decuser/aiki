@@ -1,0 +1,38 @@
+package "pdp11_40_kd11_a_monitor_005"
+
+let fixed = import("machine/ffi")
+let control_mod = import("./control")
+let processor_mod = import("./processor")
+let regs = import("./registers")
+let inst = import("../observe/instruments")
+
+let _word = (value) {
+	return inst.oct(fixed.number(value), 6)
+}
+
+let _br = (level, expected) {
+	return inst.lamp(equal(level, expected))
+}
+
+# Read-only processor instrument view. It projects raw architectural state;
+# mnemonic/disassembly translation is deliberately absent.
+let render = (control, cpu) {
+	let c = control_mod.status(control)
+	let s = processor_mod.status(cpu)
+	let r = processor_mod.registers(cpu)
+	let psw = fixed.number(s[4])
+	let text = "KD11-A  PROCESSOR\n\n"
+	text = text + "PC  " + _word(s[2]) + "   IR  " + _word(s[3]) + "   PSW " + _word(s[4]) + "\n"
+	text = text + "SP  " + _word(s[5]) + "   PHASE " + to_str(s[0]) + "   MODE " + to_str(s[1]) + "\n\n"
+	text = text + "R0 " + _word(regs.reg(r, 0)) + "  R1 " + _word(regs.reg(r, 1)) + "  R2 " + _word(regs.reg(r, 2)) + "  R3 " + _word(regs.reg(r, 3)) + "\n"
+	text = text + "R4 " + _word(regs.reg(r, 4)) + "  R5 " + _word(regs.reg(r, 5)) + "  R6 " + _word(regs.reg(r, 6)) + "  R7 " + _word(regs.reg(r, 7)) + "\n\n"
+	text = text + "PSW          15                                       0\n"
+	text = text + _word(s[4]) + "        " + inst.lamps(psw, 16) + "\n\n"
+	text = text + "BR4 " + _br(s[9], 4) + "  BR5 " + _br(s[9], 5) + "  BR6 " + _br(s[9], 6) + "  BR7 " + _br(s[9], 7)
+	text = text + "   VECTOR " + _word(s[10]) + "\n"
+	text = text + "TRAP " + _word(s[8]) + "   POWER " + to_str(s[11]) + "   INS " + inst.oct(s[6], 6) + "\n"
+	text = text + "CONSOLE " + to_str(c[0]) + "  " + to_str(c[1]) + "  ADR " + inst.oct(c[2], 6) + "\n"
+	return text
+}
+
+export(:render)

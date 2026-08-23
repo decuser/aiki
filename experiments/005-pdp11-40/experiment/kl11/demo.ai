@@ -1,0 +1,63 @@
+package "pdp11_40_kl11_demo_005"
+
+let fixed = import("machine/ffi")
+let number = import("number")
+let processor = import("../kd11_a/processor")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+# Deposit a one-character polling echo witness into core memory and leave the machine
+# halted with the KY11-D console address set to 001000. The guest reads one
+# received byte, writes it to TPB, then HALTs; KL11 TX completes autonomously.
+let load_echo = (machine, machine_mod) {
+	let words = [
+		["001000", "105737"],
+		["001002", "177560"],
+		["001004", "100375"],
+		["001006", "113700"],
+		["001010", "177562"],
+		["001012", "105737"],
+		["001014", "177564"],
+		["001016", "100375"],
+		["001020", "110037"],
+		["001022", "177566"],
+		["001024", "000000"]
+	]
+	let i = 0
+	while i < length(words) {
+		let wrote = machine_mod.diagnostic_bus_cycle(
+			machine,
+			:dato,
+			oct(words[i][0]),
+			oct(words[i][1])
+		)
+		if is_error(wrote) or equal(shape(wrote), :no_response) {
+			return [@error, :kl11_demo, "failed to deposit echo witness at " + words[i][0]]
+		}
+		i = i + 1
+	}
+	# Preset the guest PC without issuing a KY11-D START. START broadcasts INIT,
+	# which would correctly clear a character already waiting in KL11 RX. The
+	# operator therefore uses CONT after injection to preserve the pending byte.
+	let started = processor.start(machine_mod.kd11_a_processor(machine), fixed.word(oct("001000")))
+	if is_error(started) {
+		return started
+	}
+	let halted = machine_mod.cpu_halt(machine)
+	if is_error(halted) {
+		return halted
+	}
+	let switched = machine_mod.set_switch(machine, oct("001000"))
+	if is_error(switched) {
+		return switched
+	}
+	let loaded = machine_mod.press(machine, :load_adrs)
+	if is_error(loaded) {
+		return loaded
+	}
+	return [@kl_echo_loaded, oct("001000"), length(words)]
+}
+
+export(:load_echo)

@@ -1,0 +1,719 @@
+let io = import("io")
+let number = import("number")
+let process = import("process")
+let str = import("string")
+let system = import("system")
+let term = import("term")
+let time = import("time")
+let machine_mod = import("./machine")
+let keys_mod = import("./host/keys")
+let hub_mod = import("./observe/hub")
+let views = import("./observe/views")
+let supervisor_input = import("./supervisor/input")
+let control = import("./supervisor/control")
+let inst = import("./observe/instruments")
+let kl_demo = import("./kl11/demo")
+let kl_sm = import("./kl11/state_machine")
+let kt_demo = import("./kt11_d/demo")
+let rk_demo = import("./rk11/demo")
+
+# Snapshot views inspect current public state directly. Raw event recording is
+# disabled until an explicit trace consumer asks for it; hidden tabs must not
+# impose observation allocation on the machine hot path.
+let machine = machine_mod.new_silent()
+let hub = hub_mod.start(0)
+if is_error(hub) {
+	io.write(:stderr, inspect(hub) + "\n")
+	system.exit(1)
+}
+
+let port = hub_mod.port(hub)
+let clients = []
+let suspended = false
+let experiment_dir = system.env("AIKI_PDP_EXPERIMENT_DIR")
+if is_error(experiment_dir) {
+	experiment_dir = system.cwd() + "/experiments/005-pdp11-40/experiment"
+}
+
+system.set_env("AIKI_PDP_EXPERIMENT_DIR", experiment_dir)
+
+let _client_text = (client) {
+	let active = hub_mod.active_kinds(client)
+	let text = views.bundle(machine, machine_mod, active)
+	# KY11-D command input is an operator affordance only while the processor is
+	# actually halted. ENABLE may be selected while halted; START removes the
+	# prompt as soon as execution begins, and a later HALT restores it.
+	let console_ready = false
+	if equal(length(active), 1) and equal(active[0], "ky11-d") {
+		let cpu = machine_mod.cpu_status(machine)
+		console_ready = equal(cpu[1], :halted)
+	}
+	if console_ready {
+		text = text + "console\t1\n"
+	} else {
+		text = text + "console\t0\n"
+	}
+	let note = hub_mod.notice(client)
+	if not equal(note, "") {
+		text = text + "notice\t" + views.encode_text(note) + "\n"
+		hub_mod.set_notice(client, "")
+	}
+	return text
+}
+
+let publish = () {
+	let kept = []
+	let i = 0
+	while i < length(clients) {
+		if hub_mod.alive(clients[i]) {
+			hub_mod.publish(clients[i], _client_text(clients[i]))
+			kept = append(kept, clients[i])
+		}
+		i = i + 1
+	}
+	clients = kept
+	return true
+}
+
+# Presentation cadence is independent of machine/device event cadence. A fast
+# terminal workload may complete many KL11 characters between repaints; every
+# device event is preserved in machine state, while views are coalesced to a
+# human-scale refresh rate so rendering cannot become the execution bottleneck.
+let VIEW_PUBLISH_MS = 50
+let last_view_publish_ms = time.now()
+
+let publish_if_due = () {
+	let now = time.now()
+	let cpu = machine_mod.cpu_status(machine)
+	if (now - last_view_publish_ms >= VIEW_PUBLISH_MS) or not equal(cpu[1], :running) {
+		last_view_publish_ms = now
+		publish()
+	}
+	return true
+}
+
+let _kl_output_text = () {
+	let output = machine_mod.kl11_output(machine)
+	if empty(output) {
+		return "OUTPUT (empty)"
+	}
+	let text = "OUTPUT"
+	let i = 0
+	while i < length(output) {
+		text = text + "  " + inst.byte(output[i])
+		i = i + 1
+	}
+	return text
+}
+
+# FAST execution is cooperatively bounded by the 030000-instruction (12288 decimal) pump.
+# Native RUN is intentionally unpaced: bounded batches resume immediately after a
+# zero-delay host yield. When KD11-A is halted, however, autonomous hardware still
+# runs. The supervisor maps elapsed host idle time into guest virtual time at 1x so
+# clocks and pending peripheral completions remain alive without busy-spinning the
+# host. A future explicit speed multiplier can replace this 1x idle mapping without
+# changing device semantics.
+let _pump_first_batch = () {
+	if suspended {
+		return false
+	}
+	let cpu_state = machine_mod.cpu_status(machine)
+	if not equal(cpu_state[1], :running) {
+		return false
+	}
+	let pumped = machine_mod.cpu_run(machine, 12288)
+	if is_error(pumped) {
+		println(inspect(pumped))
+		suspended = true
+		return false
+	}
+	publish()
+	return true
+}
+
+let _started_running = (was_running) {
+	if was_running {
+		return false
+	}
+	let cpu_state = machine_mod.cpu_status(machine)
+	return equal(cpu_state[1], :running)
+}
+
+let open_views = (selection, detached) {
+	let kinds = views.normalize(selection)
+	if is_error(kinds) {
+		println(inspect(kinds))
+		return false
+	}
+	if detached and not equal(length(kinds), 1) {
+		println("detach requires one device view")
+		return false
+	}
+	let mode = "workspace"
+	if detached {
+		mode = "detached"
+	}
+	let child = process.start("sh", [
+		experiment_dir + "/observe/open.sh",
+		mode,
+		to_str(port),
+		str.join(kinds, ",")
+	])
+	if is_error(child) {
+		println("view launch failed: " + inspect(child))
+		return false
+	}
+	return true
+}
+
+let show_status = () {
+	println("Aiki PDP-11/40 Experiment 005")
+	println("observer port " + to_str(port))
+	println("device views " + str.join(views.available(), " "))
+	println("connected view clients " + to_str(length(clients)))
+	println(views.render(machine, machine_mod, "kd11-a"))
+	return true
+}
+
+let show_help = () {
+	println("aiki-pdp supervisor:")
+	println("  status | ^T                 emulator status")
+	println("  break  | ^C                 suspend host execution pump")
+	println("  resume                       resume host execution pump")
+	println("  quit   | ^D                 leave emulator")
+	println("  views [all|A,B]             open tabbed device workspace")
+	println("  view DEVICE                  open one device in tab workspace")
+	println("  detach DEVICE                open one detached device monitor")
+	println("  console COMMAND              issue KY11-D operator command for debugging")
+	println("  bus OP ...                   diagnostic UNIBUS cycle (not KD11-A execution)")
+	println("  kl rx BYTE | output | status | help  KL11 terminal diagnostic")
+	println("  load kl-echo                  prepare one-character guest echo witness")
+	println("  demo kl-echo                  run the one-character guest echo demonstration")
+	println("  load kt-map|kt-fault          prepare a KT11-D guest witness")
+	println("  demo kt-map|kt-fault          run a narrated KT11-D demonstration")
+	println("  mmu status|help               KT11-D operator diagnostic")
+	println("  rk attach UNIT PATH|status|mem|help  RK11/RK05 diagnostic")
+	println("  load rk-read                   prepare guest RK05 read witness")
+	println("  demo rk-read                   run narrated RK05/NPR read witness")
+	println("  cpu status|step|state|run N|halt  processor debugger (N is octal)")
+	println("  history                      show persistent history file")
+	println("  help                         this help")
+	return true
+}
+
+let handle_line = (line) {
+	let clean = line |> str.trim()
+	if equal(clean, "") {
+		return true
+	}
+	let parts = clean |> str.split(" ")
+	let cmd = parts[0] |> str.lower()
+	match cmd {
+		"status" {
+			show_status()
+		}
+		"break" {
+			suspended = true
+			println("BREAK — execution pump suspended")
+		}
+		"resume" {
+			suspended = false
+			println("execution pump resumed")
+		}
+		"quit" {
+			return [@supervisor, :quit]
+		}
+		"help" {
+			show_help()
+		}
+		"history" {
+			let path = import("./supervisor/lineedit").history_path()
+			println(path)
+		}
+		"views" {
+			let selection = "all"
+			if length(parts) > 1 {
+				selection = parts[1]
+			}
+			open_views(selection, false)
+		}
+		"view" {
+			if not equal(length(parts), 2) {
+				println("usage: view DEVICE")
+			} else {
+				open_views(parts[1], false)
+			}
+		}
+		"detach" {
+			if not equal(length(parts), 2) {
+				println("usage: detach DEVICE")
+			} else {
+				open_views(parts[1], true)
+			}
+		}
+		"console" {
+			if length(clean) <= 8 {
+				println("usage: console COMMAND")
+			} else {
+				let before = machine_mod.cpu_status(machine)
+				let was_running = equal(before[1], :running)
+				let reply = control.console(machine, machine_mod, str.substring(clean, 8, length(clean)))
+				println(reply[0])
+				if _started_running(was_running) {
+					if not _pump_first_batch() {
+						publish()
+					}
+				} else {
+					publish()
+				}
+			}
+		}
+		"bus" {
+			if length(clean) <= 4 {
+				println("usage: bus dati|datip ADDR | dato ADDR WORD | datob ADDR BYTE | timeout")
+			} else {
+				let reply = control.diagnostic_bus(machine, machine_mod, str.substring(clean, 4, length(clean)))
+				println(reply[0])
+				publish()
+			}
+		}
+		"load" {
+			if not equal(length(parts), 2) {
+				println("usage: load kl-echo|kt-map|kt-fault|rk-read")
+			} else if equal(parts[1], "kl-echo") {
+				let result = kl_demo.load_echo(machine, machine_mod)
+				if is_error(result) {
+					println(inspect(result))
+				} else {
+					println("loaded KL11 one-character guest echo at 001000; CPU HALTED")
+					println("inject with: kl rx 101 ; then console enable ; console cont")
+					publish()
+				}
+			} else if equal(parts[1], "kt-map") {
+				let result = kt_demo.load_map(machine, machine_mod)
+				if is_error(result) {
+					println(inspect(result))
+				} else {
+					println("loaded KT11-D mapping witness at 001000; CPU HALTED")
+					println("watch kt11-d, then: console enable ; console cont")
+					publish()
+				}
+			} else if equal(parts[1], "kt-fault") {
+				let result = kt_demo.load_fault(machine, machine_mod)
+				if is_error(result) {
+					println(inspect(result))
+				} else {
+					println("loaded KT11-D nonresident-fault witness at 001000; CPU HALTED")
+					println("watch kt11-d, then: console enable ; console cont")
+					publish()
+				}
+			} else if equal(parts[1], "rk-read") {
+				let p = rk_demo.make_demo_pack(machine, machine_mod)
+				if is_error(p) {
+					println(inspect(p))
+				} else {
+					let loaded = rk_demo.load_read(machine, machine_mod, p)
+					if is_error(loaded) {
+						println(inspect(loaded))
+					} else {
+						println("loaded RK11 read witness at 001000; RK05 unit 0 attached")
+						println("target: cylinder 144, surface 0, sector 0 -> memory 002000")
+						println("watch rk11, then: console enable ; console cont")
+						publish()
+					}
+				}
+			} else {
+				println("usage: load kl-echo|kt-map|kt-fault|rk-read")
+			}
+		}
+		"demo" {
+			if not equal(length(parts), 2) {
+				println("usage: demo kl-echo|kt-map|kt-fault|rk-read")
+			} else if equal(parts[1], "kl-echo") {
+				let result = kl_demo.load_echo(machine, machine_mod)
+				if is_error(result) {
+					println(inspect(result))
+				} else {
+					println("KL11 ECHO DEMONSTRATION — octal 101 'A'")
+					println("1. Guest echo program loaded at 001000; KD11-A is HALTED.")
+					let rx = machine_mod.kl11_receive(machine, number.from_base("101", 8))
+					println("2. Simulated teletype begins sending 101 'A' to the KL11 receiver.")
+					println("   RX START 101 'A' — watch RX BUSY")
+					publish()
+					let advanced_rx = machine_mod.advance_time(machine, kl_sm.RX_DELAY_NS)
+					if is_error(advanced_rx) {
+						println(inspect(advanced_rx))
+					} else {
+						println("3. Receive timing completes: RX DONE is set and TKB holds 101 'A'.")
+						publish()
+						let enabled = control.console(machine, machine_mod, "enable")
+						let continued = control.console(machine, machine_mod, "cont")
+						if not equal(enabled[0], "ok") or not equal(continued[0], "ok") {
+							println("guest start failed: " + enabled[0] + " / " + continued[0])
+						} else {
+							let ran = machine_mod.cpu_run(machine, 12288)
+							if is_error(ran) {
+								println(inspect(ran))
+							} else {
+								println("4. Guest PDP-11 code reads TKB, writes 101 'A' to TPB, then HALTs.")
+								publish()
+								let advanced_tx = machine_mod.advance_time(machine, kl_sm.TX_DELAY_NS)
+								if is_error(advanced_tx) {
+									println(inspect(advanced_tx))
+								} else {
+									println("5. KL11 transmitter completes independently of the halted CPU.")
+									println("   " + _kl_output_text())
+									publish()
+								}
+							}
+						}
+					}
+				}
+			} else if equal(parts[1], "kt-map") {
+				println("KT11-D MAPPING DEMONSTRATION — guest programs the MMU")
+				println("1. KT11-D is cleared; guest witness is deposited at 001000.")
+				let loaded = kt_demo.load_map(machine, machine_mod)
+				if is_error(loaded) {
+					println(inspect(loaded))
+				} else {
+					println("2. Guest writes KPAR0/KPDR0, maps Kernel page 7 to physical I/O, and enables SR0.")
+					let enabled = control.console(machine, machine_mod, "enable")
+					let continued = control.console(machine, machine_mod, "cont")
+					if not equal(enabled[0], "ok") or not equal(continued[0], "ok") {
+						println("guest start failed: " + enabled[0] + " / " + continued[0])
+					} else {
+						let ran = machine_mod.cpu_run(machine, 64)
+						if is_error(ran) {
+							println(inspect(ran))
+						} else {
+							machine_mod.advance_time(machine, kl_sm.TX_DELAY_NS)
+							println("3. Guest virtual 177566 relocates to physical 777566 and writes KL11 TPB.")
+							println("4. KD11-A HALTs; KT11-D remains enabled. " + _kl_output_text())
+							println("   Look at kt11-d page 7: KPAR 007600, KPDR W lamp set.")
+							publish()
+						}
+					}
+				}
+			} else if equal(parts[1], "kt-fault") {
+				println("KT11-D ABORT DEMONSTRATION — nonresident page")
+				println("1. Guest maps page 0, leaves page 1 nonresident, and enables SR0.")
+				let loaded = kt_demo.load_fault(machine, machine_mod)
+				if is_error(loaded) {
+					println(inspect(loaded))
+				} else {
+					let enabled = control.console(machine, machine_mod, "enable")
+					let continued = control.console(machine, machine_mod, "cont")
+					if not equal(enabled[0], "ok") or not equal(continued[0], "ok") {
+						println("guest start failed: " + enabled[0] + " / " + continued[0])
+					} else {
+						let ran = machine_mod.cpu_run(machine, 64)
+						if is_error(ran) {
+							println(inspect(ran))
+						} else {
+							println("2. Guest references virtual 020000; page 1 has ACF 0, so KT11-D aborts.")
+							println("3. Hardware vectors through Kernel virtual 000250 to a HALT witness.")
+							println("4. Look at kt11-d: NR and FROZEN lit; SR2 preserves faulting PC 001022.")
+							publish()
+						}
+					}
+				}
+			} else if equal(parts[1], "rk-read") {
+				println("RK11-D / RK05 READ DEMONSTRATION — guest programs disk DMA")
+				let result = rk_demo.run_read(machine, machine_mod)
+				if is_error(result) {
+					println(inspect(result))
+				} else {
+					println("1. Temporary RK05 pack attached at unit 0; cylinder 144 sector 0 seeded.")
+					println("2. Guest loads RKWC/RKBA/RKDA/RKCS and HALTs while RK11 remains ACTIVE.")
+					println("3. Modeled seek/rotation/transfer completes; RK11 wins NPR and writes physical core.")
+					println("4. Memory 002000..002006 = 012345 076543 000777 177000")
+					publish()
+				}
+			} else {
+				println("usage: demo kl-echo|kt-map|kt-fault|rk-read")
+			}
+		}
+		"rk" {
+			if length(parts) < 2 or equal(parts[1], "help") {
+				println("RK11-D / RK05 operator path:")
+				println("  view rk11")
+				println("  load rk-read")
+				println("     Attaches a seeded temporary RK05 and loads guest code at 001000.")
+				println("  console enable ; console cont")
+				println("     Guest programs RKWC/RKBA/RKDA/RKCS, then HALTs. Watch ACTIVE stay lit.")
+				println("     The disk completes independently; NPR DMA deposits four words at 002000.")
+				println("  rk mem")
+				println("     Expect 002000:012345  002002:076543  002004:000777  002006:177000")
+				println("  rk attach UNIT PATH   attach/create an RK05 image on unit 0..7")
+			} else if equal(parts[1], "status") {
+				println(views.render(machine, machine_mod, "rk11"))
+			} else if equal(parts[1], "mem") {
+				let address = number.from_base("002000", 8)
+				let i = 0
+				while i < 4 {
+					let r = machine_mod.diagnostic_bus_cycle(machine, :dati, address + (i * 2), 0)
+					if is_error(r) {
+						println(inspect(r))
+					} else {
+						println(inst.oct(address + (i * 2), 6) + "  " + inst.oct(r[2], 6))
+					}
+					i = i + 1
+				}
+			} else if equal(parts[1], "attach") and equal(length(parts), 4) {
+				let unit = number.from_base(parts[2], 8)
+				let attached = machine_mod.rk11_attach(machine, unit, parts[3])
+				if is_error(attached) {
+					println(inspect(attached))
+				} else {
+					println("RK05 unit " + parts[2] + " attached " + parts[3])
+					publish()
+				}
+			} else {
+				println("usage: rk attach UNIT PATH | status | mem | help")
+			}
+		}
+		"kl" {
+			if length(parts) < 2 {
+				println("usage: kl rx OCTAL_BYTE | output | status | help")
+			} else if equal(parts[1], "help") {
+				println("KL11 operator acceptance path (CPU may remain HALTED):")
+				println("  1. view kl11")
+				println("     Expect RX BUSY/DONE clear; TX READY set.")
+				println("  2. kl rx 101")
+				println("     Octal 101 ('A') enters the KL11 receiver from the simulated teletype.")
+				println("     Watch RX BUSY set, then clear; DONE sets and TKB becomes 101.")
+				println("  3. bus dati 777562")
+				println("     Read TKB through UNIBUS. Expect 000101; RX DONE clears.")
+				println("  4. bus dato 777566 000101")
+				println("     PDP-11-side write puts 'A' into TPB. Watch TX READY clear, then set.")
+				println("  5. kl output")
+				println("     Expect OUTPUT  101 'A'. Octal is canonical; character text is annotation.")
+			} else if equal(parts[1], "rx") and equal(length(parts), 3) {
+				let byte = number.from_base(parts[2], 8)
+				if is_error(byte) or byte < 0 or byte > 255 {
+					println("KL11 byte must be octal 000..377")
+				} else {
+					let received = machine_mod.kl11_receive(machine, byte)
+					if is_error(received) {
+						println(inspect(received))
+					} else {
+						println("RX START " + inst.byte(byte))
+					}
+					publish()
+				}
+			} else if equal(parts[1], "output") {
+				println(_kl_output_text())
+			} else if equal(parts[1], "status") {
+				println(views.render(machine, machine_mod, "kl11"))
+			} else {
+				println("usage: kl rx OCTAL_BYTE | output | status | help")
+			}
+		}
+		"mmu" {
+			if length(parts) < 2 or equal(parts[1], "help") {
+				println("KT11-D operator path:")
+				println("  view kt11-d       open the live memory-management instrument")
+				println("  demo kt-map       guest maps page 7 to I/O and sends 101 'A' to KL11")
+				println("  demo kt-fault     guest hits nonresident page; watch NR/FROZEN/SR2")
+				println("  load kt-map       prepare mapping witness for manual console CONT")
+				println("  load kt-fault     prepare abort witness for manual console CONT")
+			} else if equal(parts[1], "status") {
+				println(views.render(machine, machine_mod, "kt11-d"))
+			} else {
+				println("usage: mmu status|help")
+			}
+		}
+		"cpu" {
+			if length(clean) <= 4 {
+				println("usage: cpu status | step | state | run OCTAL_COUNT | halt")
+			} else {
+				let reply = control.cpu(machine, machine_mod, str.substring(clean, 4, length(clean)))
+				println(reply[0])
+				publish()
+			}
+		}
+		_ {
+			println("unknown command; type help")
+		}
+	}
+	return true
+}
+
+println("Aiki PDP-11/40 Experiment 005 — emulator supervisor")
+println("observer port " + to_str(port))
+println("type help for commands; command history is persistent")
+let raw_state = term.raw(:stdin)
+let keys = keys_mod.start()
+let command_input = supervisor_input.start(keys)
+
+# Host-idle bridge. KD11-A HALT stops the processor, not the autonomous devices.
+# While halted, sample host elapsed time at a modest cadence and advance the machine
+# timeline by the same amount. This keeps 60-Hz clock and serial completion behavior
+# alive without a zero-delay polling spin. Running native CPU execution remains
+# unpaced and derives guest time from KD11-A timing instead.
+let idle_host_ms = time.now()
+let idle_publish_ms = idle_host_ms
+let IDLE_POLL_MS = 50
+let IDLE_PUBLISH_MS = 50
+
+# Default view set: all admitted devices, with KY11-D selected by workspace.
+# AIKI_PDP_AUTOVIEW=0 is useful for headless/debug runs.
+let autoview = system.env("AIKI_PDP_AUTOVIEW")
+if is_error(autoview) or not equal(autoview, "0") {
+	let initial_views = system.env("AIKI_PDP_VIEWS")
+	if is_error(initial_views) {
+		initial_views = "all"
+	}
+	open_views(initial_views, false)
+}
+
+let alive = true
+while alive {
+	let cpu_state_for_timer = machine_mod.cpu_status(machine)
+	let timer_delay_ms = IDLE_POLL_MS
+	if not suspended and equal(cpu_state_for_timer[1], :running) {
+		timer_delay_ms = 0
+	}
+	let supervisor_timer = time.after(timer_delay_ms)
+	select {
+		let accepted = recv(hub_mod.accepted(hub)) {
+			let hello = accepted[0]
+			let endpoint = accepted[1]
+			let fields = hello |> str.split("\t")
+			if length(fields) >= 2 and equal(fields[0], "views") {
+				let kinds = views.normalize(fields[1])
+				if is_error(kinds) {
+					io.close(endpoint)
+				} else {
+					let client = hub_mod.attach(hello, endpoint, kinds)
+					hub_mod.start_reader(client, hub_mod.commands(hub))
+					clients = append(clients, client)
+					hub_mod.publish(client, _client_text(client))
+				}
+			} else {
+				io.close(endpoint)
+			}
+		}
+		let message = recv(hub_mod.commands(hub)) {
+			let client = message[0]
+			let line = message[1]
+			let fields = line |> str.split("\t")
+			if length(fields) >= 2 and equal(fields[0], "cmd") {
+				let before = machine_mod.cpu_status(machine)
+				let was_running = equal(before[1], :running)
+				let reply = control.console(machine, machine_mod, fields[1])
+				hub_mod.set_notice(client, reply[0])
+				if _started_running(was_running) {
+					if not _pump_first_batch() {
+						publish()
+					}
+				} else {
+					publish()
+				}
+			} else if length(fields) >= 2 and equal(fields[0], "active") {
+				let changed = hub_mod.set_active(client, fields[1])
+				if not is_error(changed) {
+					hub_mod.publish(client, _client_text(client))
+				}
+			} else if length(fields) >= 2 and equal(fields[0], "reattach") {
+				# Detached views are presentation moves. Return the device to an
+				# existing multi-view workspace that originally subscribed to it.
+				let kind = fields[1]
+				let target = []
+				let ci = 0
+				while ci < length(clients) {
+					let candidate = clients[ci]
+					let candidate_kinds = hub_mod.kinds(candidate)
+					let has_kind = false
+					let ki = 0
+					while ki < length(candidate_kinds) {
+						if equal(candidate_kinds[ki], kind) {
+							has_kind = true
+						}
+						ki = ki + 1
+					}
+					let multi_workspace = length(candidate_kinds) > 1
+					if hub_mod.alive(candidate) and multi_workspace and has_kind {
+						target = candidate
+					}
+					ci = ci + 1
+				}
+				if empty(target) {
+					open_views(kind, false)
+				} else {
+					hub_mod.set_notice(target, "__reattach__:" + kind)
+					hub_mod.publish(target, _client_text(target))
+				}
+			}
+		}
+		let command = recv(supervisor_input.commands(command_input)) {
+			if equal(shape(command), :host) {
+				match command[0] {
+					:break {
+						suspended = true
+						println("BREAK — execution pump suspended")
+					}
+					:status {
+						show_status()
+					}
+					:quit {
+						alive = false
+					}
+				}
+			} else if equal(shape(command), :line) {
+				let result = handle_line(command[0])
+				if equal(shape(result), :supervisor) and equal(result[0], :quit) {
+					alive = false
+				}
+			} else if is_error(command) {
+				println(inspect(command))
+				alive = false
+			}
+			if alive {
+				supervisor_input.acknowledge(command_input)
+			}
+		}
+		recv(supervisor_timer) {
+			if not suspended {
+				let cpu_state = machine_mod.cpu_status(machine)
+				if equal(cpu_state[1], :running) {
+					idle_host_ms = time.now()
+					let pumped = machine_mod.cpu_run(machine, 12288)
+					if is_error(pumped) {
+						println(inspect(pumped))
+						suspended = true
+					}
+					# Device events are exact; presentation refresh is coalesced so fast KL11
+					# output cannot make terminal rendering the execution bottleneck.
+					publish_if_due()
+				} else {
+					let host_now_ms = time.now()
+					let elapsed_ms = host_now_ms - idle_host_ms
+					idle_host_ms = host_now_ms
+					if elapsed_ms > 0 {
+						let advanced = machine_mod.advance_time(machine, elapsed_ms * 1000000)
+						if is_error(advanced) {
+							println(inspect(advanced))
+							suspended = true
+						} else if host_now_ms - idle_publish_ms >= IDLE_PUBLISH_MS {
+							idle_publish_ms = host_now_ms
+							publish()
+						}
+					}
+				}
+			} else {
+				idle_host_ms = time.now()
+			}
+		}
+	}
+}
+
+term.restore(raw_state)
+let i = 0
+while i < length(clients) {
+	hub_mod.stop(clients[i])
+	i = i + 1
+}
+
+hub_mod.close(hub)
+println("aiki-pdp: stopped")

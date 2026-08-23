@@ -1,0 +1,124 @@
+package "pdp11_40_kt11_d_005"
+
+let store = import("store")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+
+let S_STATE = 0
+let S_OBSERVER = 1
+let S_WORDS = 2
+
+let new = (observer) {
+	let d = store.new(S_WORDS)
+	store.set(d, S_STATE, sm.new())
+	store.set(d, S_OBSERVER, observer)
+	return d
+}
+
+let state = (d) {
+	return store.get(d, S_STATE)
+}
+
+let enabled = (d) {
+	return sm.enabled(state(d))
+}
+
+let _emit = (d, kind, detail) {
+	let obs = store.get(d, S_OBSERVER)
+	if observer_mod.enabled(obs) {
+		observer_mod.emit(obs, [@event, :kt11_d, kind, detail])
+	}
+	return true
+}
+
+let _step = (d, event) {
+	let before = state(d)
+	let t = sm.transition(before, event)
+	if is_error(t[1]) {
+		return t[1]
+	}
+	store.set(d, S_STATE, t[0])
+	_emit(d, :transition, [event, before, t[0], t[1]])
+	return t[1]
+}
+
+let init = (d) {
+	return _step(d, [@init])
+}
+
+let translate = (d, va, access, mode) {
+	return _step(d, [@translate, va, access, mode])
+}
+
+let translate_reference = (d, va, access, mode, role) {
+	return _step(d, [@translate_reference, va, access, mode, role])
+}
+
+let active = (d) {
+	let s = state(d)
+	return sm.enabled(s) or sm.maintenance(s)
+}
+
+let read_internal = (d, address) {
+	return _step(d, [@read_internal, address])
+}
+
+let write_internal = (d, address, data) {
+	return _step(d, [@write_internal, address, data])
+}
+
+let internal = (address) {
+	return sm.internal(address)
+}
+
+let status = (d) {
+	let s = state(d)
+	return [
+		@kt11d_status,
+		sm.sr0(s),
+		sm.sr2(s),
+		sm.enabled(s),
+		sm.frozen(s),
+		sm.last_va(s),
+		sm.last_pa(s),
+		sm.last_access(s),
+		sm.last_mode(s),
+		sm.translations(s),
+		sm.aborts(s),
+		sm.kpars(s),
+		sm.kpdrs(s),
+		sm.upars(s),
+		sm.updrs(s),
+		sm.ksp(s),
+		sm.usp(s)
+	]
+}
+
+let stack = (d, mode) {
+	return sm.stack(state(d), mode)
+}
+
+let set_stack = (d, mode, value) {
+	return _step(d, [@stack_write, mode, value])
+}
+
+let clear_last_w = (d) {
+	return _step(d, [@clear_last_w])
+}
+
+export(
+	:new,
+	:state,
+	:enabled,
+	:active,
+	:init,
+	:translate,
+	:translate_reference,
+	:read_internal,
+	:write_internal,
+	:internal,
+	:status,
+	:stack,
+	:set_stack,
+	:clear_last_w
+)

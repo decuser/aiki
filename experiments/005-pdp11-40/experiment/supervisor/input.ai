@@ -1,0 +1,39 @@
+package "pdp11_40_supervisor_input_005"
+
+let lineedit = import("./lineedit")
+
+let _loop = (keys, commands, acknowledgements) {
+	let lineedit = import("./lineedit")
+	let history = lineedit.load_history()
+	let alive = true
+	while alive {
+		let result = lineedit.read_line(keys, "aiki-pdp> ", history)
+		if equal(shape(result), :line) {
+			history = lineedit.remember(history, result[0])
+		}
+		send(commands, result)
+		if equal(shape(result), :host) and equal(result[0], :quit) {
+			alive = false
+		} else {
+			recv(acknowledgements)
+		}
+	}
+}
+
+let start = (keys) {
+	let commands = channel()
+	let acknowledgements = channel()
+	spawn(_loop, keys, commands, acknowledgements)
+	return [@supervisor_input, commands, acknowledgements]
+}
+
+let commands = (input) {
+	return input[0]
+}
+
+let acknowledge = (input) {
+	send(input[1], true)
+	return true
+}
+
+export(:start, :commands, :acknowledge)

@@ -1,0 +1,107 @@
+package "pdp11_40_instruments_005"
+
+let number = import("number")
+
+let LAMP_ON = "●"
+let LAMP_OFF = "○"
+
+let oct = (value, width) {
+	let text = number.to_base(value, 8)
+	while length(text) < width {
+		text = "0" + text
+	}
+	return text
+}
+
+let char_label = (value) {
+	match value {
+		0 {
+			return "NUL"
+		}
+		7 {
+			return "BEL"
+		}
+		8 {
+			return "BS"
+		}
+		9 {
+			return "HT"
+		}
+		10 {
+			return "LF"
+		}
+		11 {
+			return "VT"
+		}
+		12 {
+			return "FF"
+		}
+		13 {
+			return "CR"
+		}
+		27 {
+			return "ESC"
+		}
+		127 {
+			return "DEL"
+		}
+	}
+	if (value >= 32) and (value < 127) {
+		return "'" + to_str(chr(value)) + "'"
+	}
+	return ""
+}
+
+# PDP-11 character-device presentation: the octal byte is canonical; the
+# character interpretation is a convenience annotation only.
+let byte = (value) {
+	let text = oct(value, 3)
+	let label = char_label(value)
+	if not equal(label, "") {
+		text = text + " " + label
+	}
+	return text
+}
+
+let lamp = (value) {
+	if value {
+		return LAMP_ON
+	}
+	return LAMP_OFF
+}
+
+let selected = (actual, expected) {
+	return lamp(equal(actual, expected))
+}
+
+# Presentation-only fixed-width lamp projection. 18-bit values are six octal
+# triplets. 16-bit values are bit 15 followed by five complete octal triplets.
+let lamps = (value, width) {
+	let bits = number.to_base(value, 2)
+	while length(bits) < width {
+		bits = "0" + bits
+	}
+	let first = width - (truncate(width / 3) * 3)
+	if equal(first, 0) {
+		first = 3
+	}
+	let remaining = first
+	let text = ""
+	let i = 0
+	while i < width {
+		text = text + lamp(equal(ord(bits[i]), 49))
+		remaining = remaining - 1
+		if (i + 1) < width {
+			if equal(remaining, 0) {
+				text = text + "   "
+				remaining = 3
+			} else {
+				text = text + " "
+			}
+		}
+		i = i + 1
+	}
+	return text
+}
+
+export(:oct, :byte, :char_label, :lamp, :selected, :lamps)

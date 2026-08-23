@@ -1,0 +1,134 @@
+let test = import("test")
+let number = import("number")
+let observer = import("../observe/observer")
+let sm = import("./state_machine")
+let kl = import("./kl11")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let step_state = (s, event) {
+	return sm.transition(s, event)
+}
+
+test.run("KL11 INIT state matches DEC register state", () {
+	let s = sm.new()
+	test.equal(sm.tks_word(s), oct("000000"))
+	test.equal(sm.tps_word(s), oct("000200"))
+	test.equal(sm.rx_done(s), false)
+	test.equal(sm.tx_ready(s), true)
+	test.equal(sm.maint(s), false)
+})
+
+
+test.run("KL11 standard register and vector assignments remain octal-correct", () {
+	test.equal(sm.TKS, oct("777560"))
+	test.equal(sm.TKB, oct("777562"))
+	test.equal(sm.TPS, oct("777564"))
+	test.equal(sm.TPB, oct("777566"))
+	test.equal(sm.RX_VECTOR, oct("000060"))
+	test.equal(sm.TX_VECTOR, oct("000064"))
+	test.equal(sm.LEVEL, 4)
+})
+
+
+test.run("host receive start makes receiver busy and completion asserts DONE", () {
+	let s = sm.new()
+	let started = step_state(s, [@host_rx_start, 65])
+	s = started[0]
+	test.equal(sm.rx_busy(s), true)
+	test.equal(sm.rx_done(s), false)
+	test.equal(started[2][0], [@schedule_rx, 65, sm.RX_DELAY_NS])
+	let done = step_state(s, [@rx_done, 65])
+	s = done[0]
+	test.equal(sm.rx_busy(s), false)
+	test.equal(sm.rx_done(s), true)
+	test.equal(sm.rx_data(s), 65)
+})
+
+
+test.run("TKB reference returns data and clears receiver DONE", () {
+	let s = sm.transition(sm.new(), [@rx_done, 65])[0]
+	let read = sm.transition(s, [@read_tkb])
+	test.equal(read[1], [@slave_response, 65])
+	test.equal(sm.rx_done(read[0]), false)
+})
+
+
+test.run("receiver IE asserted while DONE is set requests BR4 vector 060", () {
+	let s = sm.transition(sm.new(), [@rx_done, 65])[0]
+	let t = sm.transition(s, [@write_tks, sm.IE])
+	test.equal(sm.rx_ie(t[0]), true)
+	test.equal(sm.rx_request(t[0]), true)
+	test.equal(t[2][0], [@interrupt_request, :rx, 4, oct("000060")])
+})
+
+
+test.run("receiver completion with IE already set requests interrupt", () {
+	let s = sm.transition(sm.new(), [@write_tks, sm.IE])[0]
+	let t = sm.transition(s, [@rx_done, 66])
+	test.equal(sm.rx_request(t[0]), true)
+	test.equal(t[2][0], [@interrupt_request, :rx, 4, oct("000060")])
+})
+
+
+test.run("TPB load clears READY and schedules transmitter completion", () {
+	let t = sm.transition(sm.new(), [@write_tpb, 72])
+	test.equal(sm.tx_ready(t[0]), false)
+	test.equal(sm.tx_data(t[0]), 72)
+	test.equal(t[2][0], [@schedule, :tx_done, sm.TX_DELAY_NS])
+})
+
+
+test.run("transmitter completion sets READY and reports output", () {
+	let s = sm.transition(sm.new(), [@write_tpb, 72])[0]
+	let t = sm.transition(s, [@tx_done])
+	test.equal(sm.tx_ready(t[0]), true)
+	test.equal(t[2][0], [@tx_output, 72])
+})
+
+
+test.run("transmitter IE asserted while READY requests BR4 vector 064", () {
+	let t = sm.transition(sm.new(), [@write_tps, sm.IE])
+	test.equal(sm.tx_ie(t[0]), true)
+	test.equal(sm.tx_request(t[0]), true)
+	test.equal(t[2][0], [@interrupt_request, :tx, 4, oct("000064")])
+})
+
+
+test.run("INIT clears both interrupt enables and maintenance and restores READY", () {
+	let s = sm.transition(sm.new(), [@write_tks, sm.IE])[0]
+	s = sm.transition(s, [@write_tps, sm.IE + sm.MAINT])[0]
+	s = sm.transition(s, [@write_tpb, 65])[0]
+	let t = sm.transition(s, [@init])
+	test.equal(sm.rx_ie(t[0]), false)
+	test.equal(sm.tx_ie(t[0]), false)
+	test.equal(sm.maint(t[0]), false)
+	test.equal(sm.tx_ready(t[0]), true)
+})
+
+
+test.run("maintenance loop schedules receiver completion from transmitted character", () {
+	let s = sm.transition(sm.new(), [@write_tps, sm.MAINT])[0]
+	let t = sm.transition(s, [@write_tpb, 81])
+	test.equal(sm.rx_busy(t[0]), true)
+	test.equal(length(t[2]), 2)
+	test.equal(t[2][1], [@schedule_rx, 81, sm.RX_DELAY_NS])
+})
+
+
+test.run("device wrapper preserves DEC receive and transmit completion behavior", () {
+	let d = kl.new(observer.silent())
+	let rx = kl.host_receive(d, 65)
+	test.equal(rx[0], [@rx_started, 65])
+	kl.receive_done(d, 65)
+	let s = kl.status(d)
+	test.equal(s[5], true)
+	test.equal(s[1], 65)
+	kl.respond(d, :dato, sm.TPB, 72)
+	test.equal(kl.status(d)[8], false)
+	kl.transmit_done(d)
+	test.equal(kl.status(d)[8], true)
+	test.equal(kl.output(d)[0], 72)
+})

@@ -1,0 +1,538 @@
+package "pdp11_40_unibus_005"
+
+let store = import("store")
+let observer_mod = import("../observe/observer")
+let tx = import("./state_machine")
+let fabric = import("./fabric")
+let arb = import("./arbitration")
+
+let S_TX = 0
+let S_FABRIC = 1
+let S_ARB = 2
+let S_OBSERVER = 3
+let S_PORTS = 4
+let S_INIT_PORTS = 5
+let S_WORDS = 6
+let new = (observer) {
+	let bus = store.new(S_WORDS)
+	store.set(bus, S_TX, tx.new())
+	store.set(bus, S_FABRIC, fabric.new())
+	store.set(bus, S_ARB, arb.new())
+	store.set(bus, S_OBSERVER, observer)
+	store.set(bus, S_PORTS, [])
+	store.set(bus, S_INIT_PORTS, [])
+	return bus
+}
+
+let _emit = (bus, kind, detail) {
+	observer_mod.emit(store.get(bus, S_OBSERVER), [@event, :unibus, kind, detail])
+	return true
+}
+
+let _tx_step = (bus, event) {
+	let before = store.get(bus, S_TX)
+	let t = tx.transition(before, event)
+	store.set(bus, S_TX, t[0])
+	if observer_mod.enabled(store.get(bus, S_OBSERVER)) {
+		_emit(bus, :transaction, [event, before, t[0], t[1]])
+	}
+	return t[1]
+}
+
+let _fabric_step = (bus, event) {
+	let before = store.get(bus, S_FABRIC)
+	let t = fabric.transition(before, event)
+	store.set(bus, S_FABRIC, t[0])
+	if observer_mod.enabled(store.get(bus, S_OBSERVER)) {
+		_emit(bus, :fabric, [event, before, t[0], t[1], t[2]])
+	}
+	return [t[1], t[2]]
+}
+
+let _arb_step = (bus, event) {
+	let before = store.get(bus, S_ARB)
+	let t = arb.transition(before, event)
+	store.set(bus, S_ARB, t[0])
+	if observer_mod.enabled(store.get(bus, S_OBSERVER)) {
+		_emit(bus, :arbitration, [event, before, t[0], t[1]])
+	}
+	return t[1]
+}
+
+let begin = (bus, m, c, a, d) {
+	return _tx_step(bus, [@begin, m, c, a, d])
+}
+
+let slave_ack = (bus, d) {
+	return _tx_step(bus, [@slave_ack, d])
+}
+
+let master_release = (bus) {
+	return _tx_step(bus, [@master_release])
+}
+
+let slave_release = (bus) {
+	return _tx_step(bus, [@slave_release])
+}
+
+let timeout = (bus, m) {
+	return _tx_step(bus, [@timeout, m])
+}
+
+let attach = (bus, n, l, h) {
+	return _fabric_step(bus, [@attach, n, l, h])[0]
+}
+
+# Functional ports are wrapper-owned and deliberately separate from the pure
+# fabric metadata. A port is a function(cycle, address, data) -> @slave_response.
+let attach_device = (bus, n, l, h, handler) {
+	let ports = store.get(bus, S_PORTS)
+	let i = 0
+	while i < length(ports) {
+		if equal(ports[i][0], n) {
+			return [@error, :unibus_fabric, "duplicate UNIBUS attachment name"]
+		}
+		i = i + 1
+	}
+	let admitted = attach(bus, n, l, h)
+	if is_error(admitted) {
+		return admitted
+	}
+	store.set(bus, S_PORTS, append(ports, [
+		@unibus_port,
+		n,
+		l,
+		h,
+		handler,
+		handler,
+		handler,
+		:none,
+		:none
+	]))
+	return admitted
+}
+
+let attach_device_fast = (bus, n, l, h, handler, fast_handler) {
+	let ports = store.get(bus, S_PORTS)
+	let i = 0
+	while i < length(ports) {
+		if equal(ports[i][0], n) {
+			return [@error, :unibus_fabric, "duplicate UNIBUS attachment name"]
+		}
+		i = i + 1
+	}
+	let admitted = attach(bus, n, l, h)
+	if is_error(admitted) {
+		return admitted
+	}
+	store.set(bus, S_PORTS, append(ports, [
+		@unibus_port,
+		n,
+		l,
+		h,
+		handler,
+		fast_handler,
+		fast_handler,
+		:none,
+		:none
+	]))
+	return admitted
+}
+
+let attach_device_fast_batch = (
+	bus,
+	n,
+	l,
+	h,
+	handler,
+	fast_handler,
+	unaccounted_handler,
+	commit_handler
+) {
+	let ports = store.get(bus, S_PORTS)
+	let i = 0
+	while i < length(ports) {
+		if equal(ports[i][0], n) {
+			return [@error, :unibus_fabric, "duplicate UNIBUS attachment name"]
+		}
+		i = i + 1
+	}
+	let admitted = attach(bus, n, l, h)
+	if is_error(admitted) {
+		return admitted
+	}
+	store.set(bus, S_PORTS, append(ports, [
+		@unibus_port,
+		n,
+		l,
+		h,
+		handler,
+		fast_handler,
+		unaccounted_handler,
+		commit_handler,
+		:none
+	]))
+	return admitted
+}
+
+let attach_device_fast_bound = (
+	bus,
+	n,
+	l,
+	h,
+	handler,
+	fast_handler,
+	unaccounted_handler,
+	commit_handler,
+	raw_reader,
+	raw_store
+) {
+	let ports = store.get(bus, S_PORTS)
+	let i = 0
+	while i < length(ports) {
+		if equal(ports[i][0], n) {
+			return [@error, :unibus_fabric, "duplicate UNIBUS attachment name"]
+		}
+		i = i + 1
+	}
+	let admitted = attach(bus, n, l, h)
+	if is_error(admitted) {
+		return admitted
+	}
+	store.set(bus, S_PORTS, append(ports, [
+		@unibus_port,
+		n,
+		l,
+		h,
+		handler,
+		fast_handler,
+		unaccounted_handler,
+		commit_handler,
+		raw_reader,
+		raw_store
+	]))
+	return admitted
+}
+
+# Attach an ordinary functional slave plus an INIT receiver. INIT delivery is
+# wrapper-owned wiring derived from the fabric broadcast; device semantics stay
+# in the device's own state machine.
+let attach_device_init = (bus, n, l, h, handler, init_handler) {
+	let admitted = attach_device(bus, n, l, h, handler)
+	if is_error(admitted) {
+		return admitted
+	}
+	let init_ports = store.get(bus, S_INIT_PORTS)
+	store.set(bus, S_INIT_PORTS, append(init_ports, [@unibus_init_port, n, init_handler]))
+	return admitted
+}
+
+let _port = (bus, name) {
+	let ports = store.get(bus, S_PORTS)
+	let i = 0
+	while i < length(ports) {
+		if equal(ports[i][0], name) {
+			return ports[i][3]
+		}
+		i = i + 1
+	}
+	return :none
+}
+
+let _fast_port = (bus, name) {
+	let ports = store.get(bus, S_PORTS)
+	let i = 0
+	while i < length(ports) {
+		if equal(ports[i][0], name) {
+			return ports[i][4]
+		}
+		i = i + 1
+	}
+	return :none
+}
+
+let _fast_decode_port = (bus, address) {
+	let ports = store.get(bus, S_PORTS)
+	let i = 0
+	while i < length(ports) {
+		let p = ports[i]
+		if (address >= p[1]) and (address <= p[2]) {
+			return p
+		}
+		i = i + 1
+	}
+	return :none
+}
+
+# Ask the selected slave to service the currently asserted transaction. A miss
+# is not a timeout: the bus remains in waiting_ssyn until the master supplies
+# its timeout event.
+let service = (bus) {
+	let state = store.get(bus, S_TX)
+	if not equal(tx.phase(state), :waiting_ssyn) {
+		return [@error, :unibus_transaction, "service requires waiting SSYN"]
+	}
+	let selected = select_attachment(bus, tx.address(state))
+	if equal(selected, :none) {
+		return [@no_response, tx.address(state)]
+	}
+	if is_error(selected) {
+		return selected
+	}
+	let handler = _port(bus, selected[0])
+	if equal(handler, :none) {
+		return [@error, :unibus_fabric, "selected attachment has no functional port"]
+	}
+	let response = handler(tx.cycle(state), tx.address(state), tx.data(state))
+	if is_error(response) {
+		return response
+	}
+	if not equal(shape(response), :slave_response) {
+		return [@error, :unibus_fabric, "attachment returned invalid slave response"]
+	}
+	return slave_ack(bus, response[0])
+}
+
+# Silent FAST macro-cycle. The selected device still receives the real UNIBUS
+# cycle; only the unobserved handshake intermediates are collapsed.
+let fast_cycle = (bus, m, c, a, d) {
+	let state = store.get(bus, S_TX)
+	let port = _fast_decode_port(bus, a)
+	if equal(port, :none) {
+		let timed = tx.complete_timeout(state, m, c, a, d)
+		if is_error(timed[1]) {
+			return timed[1]
+		}
+		store.set(bus, S_TX, timed[0])
+		return [@no_response, a]
+	}
+	let handler = port[4]
+	let response = handler(c, a, d)
+	if is_error(response) {
+		return response
+	}
+	if not equal(shape(response), :slave_response) {
+		return [@error, :unibus_fabric, "attachment returned invalid slave response"]
+	}
+	let done = :none
+	if equal(c, :dati) {
+		done = tx.complete_dati_admitted(state, m, a, response[0])
+	} else {
+		done = tx.complete_cycle_admitted(state, m, c, a, d, response[0])
+	}
+	if is_error(done[1]) {
+		return done[1]
+	}
+	store.set(bus, S_TX, done[0])
+	return [@fast_cycle, done[1][3], done[1][2]]
+}
+
+# Specialized silent FAST DATI. Same final transaction state/counts as the
+# generic fast macro-cycle, but avoids cycle dispatch and result repackaging on
+# the instruction-fetch/read hot path. Returns slave data directly.
+let fast_dati = (bus, m, a) {
+	let state = store.get(bus, S_TX)
+	let port = _fast_decode_port(bus, a)
+	if equal(port, :none) {
+		let timed = tx.complete_timeout(state, m, :dati, a, 0)
+		if is_error(timed[1]) {
+			return timed[1]
+		}
+		store.set(bus, S_TX, timed[0])
+		return [@no_response, a]
+	}
+	let response = port[4](:dati, a, 0)
+	if is_error(response) {
+		return response
+	}
+	let done = tx.complete_dati_admitted(state, m, a, response[0])
+	if is_error(done[1]) {
+		return done[1]
+	}
+	store.set(bus, S_TX, done[0])
+	return response[0]
+}
+
+# Fetch-only silent FAST DATI with transaction accounting deferred to the run
+# boundary. The selected slave still services every read.
+let fast_dati_unaccounted = (bus, a) {
+	let port = _fast_decode_port(bus, a)
+	if equal(port, :none) {
+		return [@no_response, a]
+	}
+	let response = port[5](:dati, a, 0)
+	if is_error(response) {
+		return response
+	}
+	return response[0]
+}
+
+let commit_fast_dati_batch = (bus, m, count, last_address, last_data) {
+	if count <= 0 {
+		return true
+	}
+	let port = _fast_decode_port(bus, last_address)
+	if equal(port, :none) {
+		return [@error, :unibus_fabric, "FAST DATI batch lost attachment"]
+	}
+	if not equal(port[6], :none) {
+		let device_commit = port[6](count, last_address, last_data)
+		if is_error(device_commit) {
+			return device_commit
+		}
+	}
+	let state = store.get(bus, S_TX)
+	let done = tx.complete_dati_batch_admitted(state, m, last_address, last_data, count)
+	if is_error(done[1]) {
+		return done[1]
+	}
+	store.set(bus, S_TX, done[0])
+	return true
+}
+
+# Resolve an admitted DATI slave once for a silent FAST run. The binding carries
+# only range + raw reader; if execution leaves the range, the CPU yields to the
+# ordinary bus path instead of bypassing fabric semantics.
+let fast_dati_binding = (bus, address) {
+	let port = _fast_decode_port(bus, address)
+	if equal(port, :none) or equal(port[7], :none) {
+		return :none
+	}
+	return [@unibus_dati_binding, port[1], port[2], port[7]]
+}
+
+# Bind a typed word store for a silent intrinsic run. This exposes only the
+# already-admitted storage realization and physical range; transaction accounting
+# remains an explicit batch commit at the run boundary.
+let fast_store_binding = (bus, address) {
+	let port = _fast_decode_port(bus, address)
+	if equal(port, :none) or length(port) < 9 or equal(port[8], :none) {
+		return :none
+	}
+	return [@unibus_store_binding, port[1], port[2], port[8]]
+}
+
+let select_attachment = (bus, a) {
+	return fabric.decode(store.get(bus, S_FABRIC), a)
+}
+
+let set_init = (bus, v) {
+	let result = _fabric_step(bus, [@init, v])
+	if is_error(result[0]) {
+		return result[0]
+	}
+	if v {
+		let ports = store.get(bus, S_INIT_PORTS)
+		let i = 0
+		while i < length(ports) {
+			let delivered = ports[i][1]()
+			if is_error(delivered) {
+				return delivered
+			}
+			i = i + 1
+		}
+	}
+	return result[0]
+}
+
+let set_ac_lo = (bus, v) {
+	return _fabric_step(bus, [@ac_lo, v])[0]
+}
+
+let set_dc_lo = (bus, v) {
+	return _fabric_step(bus, [@dc_lo, v])[0]
+}
+
+let request = (bus, d, l, o) {
+	return _arb_step(bus, [@request, d, l, o])
+}
+
+let cancel_request = (bus, d) {
+	return _arb_step(bus, [@cancel, d])
+}
+
+let priority_pending = (bus) {
+	return length(arb.pending(store.get(bus, S_ARB))) > 0
+}
+
+let issue_grant = (bus) {
+	return _arb_step(bus, [@issue_grant])
+}
+
+let sack = (bus, d) {
+	return _arb_step(bus, [@sack, d])
+}
+
+let current_master_release = (bus) {
+	return _arb_step(bus, [@current_master_release])
+}
+
+let acquire = (bus, d) {
+	return _arb_step(bus, [@acquire, d])
+}
+
+let release = (bus, d) {
+	return _arb_step(bus, [@release, d])
+}
+
+let status = (bus) {
+	let t = store.get(bus, S_TX)
+	let f = store.get(bus, S_FABRIC)
+	let a = store.get(bus, S_ARB)
+	return [
+		@unibus_status,
+		tx.phase(t),
+		tx.master(t),
+		tx.cycle(t),
+		tx.address(t),
+		tx.data(t),
+		tx.msyn(t),
+		tx.ssyn(t),
+		tx.pause_master(t),
+		tx.counts(t),
+		arb.phase(a),
+		arb.pending(a),
+		arb.grantee(a),
+		arb.level(a),
+		arb.last_grant(a),
+		fabric.init(f),
+		fabric.ac_lo(f),
+		fabric.dc_lo(f),
+		fabric.attachments(f)
+	]
+}
+
+export(
+	:new,
+	:begin,
+	:slave_ack,
+	:master_release,
+	:slave_release,
+	:timeout,
+	:attach,
+	:attach_device,
+	:attach_device_init,
+	:attach_device_fast,
+	:attach_device_fast_batch,
+	:attach_device_fast_bound,
+	:service,
+	:fast_cycle,
+	:fast_dati,
+	:fast_dati_unaccounted,
+	:commit_fast_dati_batch,
+	:fast_dati_binding,
+	:fast_store_binding,
+	:select_attachment,
+	:set_init,
+	:set_ac_lo,
+	:set_dc_lo,
+	:request,
+	:cancel_request,
+	:priority_pending,
+	:issue_grant,
+	:sack,
+	:current_master_release,
+	:acquire,
+	:release,
+	:status
+)

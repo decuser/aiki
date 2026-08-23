@@ -1,0 +1,201 @@
+package "pdp11_40_observation_hub_005"
+
+let io = import("io")
+let net = import("net")
+let store = import("store")
+let time = import("time")
+let activity = import("./view_activity")
+
+let C_KINDS = 0
+let C_TEXT = 1
+let C_VERSION = 2
+let C_ALIVE = 3
+let C_ENDPOINT = 4
+let C_NOTICE = 5
+let C_ACTIVE = 6
+let C_WORDS = 7
+
+let _acceptor = (listener, accepted) {
+	let io = import("io")
+	let net = import("net")
+	let alive = true
+	while alive {
+		let endpoint = net.accept(listener)
+		if is_error(endpoint) {
+			alive = false
+		} else {
+			let hello = io.read_line(endpoint)
+			if is_error(hello) or equal(shape(hello), :end) {
+				io.close(endpoint)
+			} else {
+				send(accepted, [hello, endpoint])
+			}
+		}
+	}
+}
+
+let _writer = (client) {
+	let io = import("io")
+	let store = import("store")
+	let time = import("time")
+	# Spawned computations are isolated: keep client slot indices local.
+	let c_text = 1
+	let c_version = 2
+	let c_alive = 3
+	let c_endpoint = 4
+	let seen = -1
+	let alive = true
+	while alive {
+		if not store.get(client, c_alive) {
+			alive = false
+		} else {
+			let version = store.get(client, c_version)
+			if not equal(version, seen) {
+				let result = io.write(store.get(client, c_endpoint), store.get(client, c_text))
+				if is_error(result) {
+					store.set(client, c_alive, false)
+					alive = false
+				} else {
+					seen = version
+				}
+			} else {
+				time.sleep(10)
+			}
+		}
+	}
+}
+
+let _reader = (client, commands) {
+	let io = import("io")
+	let store = import("store")
+	# Spawned computations are isolated: keep client slot indices local.
+	let c_alive = 3
+	let c_endpoint = 4
+	let endpoint = store.get(client, c_endpoint)
+	let alive = true
+	while alive {
+		let line = io.read_line(endpoint)
+		if is_error(line) or equal(shape(line), :end) {
+			store.set(client, c_alive, false)
+			alive = false
+		} else {
+			send(commands, [client, line])
+		}
+	}
+}
+
+let start = (port) {
+	let listener = net.listen("127.0.0.1", port)
+	if is_error(listener) {
+		return listener
+	}
+	let accepted = channel()
+	let commands = channel()
+	spawn(_acceptor, listener, accepted)
+	return [@hub, listener, accepted, commands]
+}
+
+let port = (hub) {
+	return net.local(hub[0])[1]
+}
+
+let accepted = (hub) {
+	return hub[1]
+}
+
+let commands = (hub) {
+	return hub[2]
+}
+
+let attach = (hello, endpoint, kinds) {
+	let client = store.new(C_WORDS)
+	store.set(client, C_KINDS, kinds)
+	store.set(client, C_TEXT, "")
+	store.set(client, C_VERSION, 0)
+	store.set(client, C_ALIVE, true)
+	store.set(client, C_ENDPOINT, endpoint)
+	store.set(client, C_NOTICE, "")
+	store.set(client, C_ACTIVE, activity.initial(kinds))
+	spawn(_writer, client)
+	return client
+}
+
+let start_reader = (client, command_channel) {
+	spawn(_reader, client, command_channel)
+	return true
+}
+
+let kinds = (client) {
+	return store.get(client, C_KINDS)
+}
+
+let active_kinds = (client) {
+	return store.get(client, C_ACTIVE)
+}
+
+# A workspace client has exactly one foreground view. Detached clients also have
+# exactly one active view by construction. Background tabs remain subscribed
+# names only and do not cause server-side rendering.
+let set_active = (client, kind) {
+	let next = activity.activate(kinds(client), kind)
+	if is_error(next) {
+		return next
+	}
+	store.set(client, C_ACTIVE, next)
+	# Force the writer to receive a fresh snapshot for the newly foregrounded view.
+	store.set(client, C_TEXT, "")
+	return true
+}
+
+let notice = (client) {
+	return store.get(client, C_NOTICE)
+}
+
+let set_notice = (client, text) {
+	store.set(client, C_NOTICE, text)
+	return true
+}
+
+let alive = (client) {
+	return store.get(client, C_ALIVE)
+}
+
+let publish = (client, text) {
+	if not alive(client) {
+		return false
+	}
+	if equal(store.get(client, C_TEXT), text) {
+		return true
+	}
+	store.set(client, C_TEXT, text)
+	store.set(client, C_VERSION, store.get(client, C_VERSION) + 1)
+	return true
+}
+
+let stop = (client) {
+	store.set(client, C_ALIVE, false)
+	return true
+}
+
+let close = (hub) {
+	net.close(hub[0])
+	return true
+}
+
+export(
+	:start,
+	:port,
+	:accepted,
+	:commands,
+	:attach,
+	:start_reader,
+	:kinds,
+	:active_kinds,
+	:set_active,
+	:notice,
+	:set_notice,
+	:alive,
+	:publish,
+	:stop,
+	:close
+)

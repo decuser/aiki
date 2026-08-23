@@ -1,0 +1,59 @@
+package "pdp11_40_unibus_signals_005"
+
+let transfer_types = () {
+	return [:dati, :datip, :dato, :datob]
+}
+
+let priority_order = () {
+	return [:npr, :br7, :br6, :br5, :br4]
+}
+
+let semantic_lines = () {
+	return [
+		:a17_00,
+		:d15_00,
+		:c1_0,
+		:msyn,
+		:ssyn,
+		:pa,
+		:pb,
+		:br4,
+		:br5,
+		:br6,
+		:br7,
+		:bg4,
+		:bg5,
+		:bg6,
+		:bg7,
+		:npr,
+		:npg,
+		:sack,
+		:bbsy,
+		:intr,
+		:init,
+		:ac_lo,
+		:dc_lo
+	]
+}
+
+let control_code = (cycle) {
+	match cycle {
+		:dati {
+			return 0
+		}
+		:datip {
+			return 1
+		}
+		:dato {
+			return 2
+		}
+		:datob {
+			return 3
+		}
+		_ {
+			return [@error, :unibus, "unknown transfer type"]
+		}
+	}
+}
+
+export(:transfer_types, :priority_order, :semantic_lines, :control_code)

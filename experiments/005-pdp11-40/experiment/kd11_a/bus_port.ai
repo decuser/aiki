@@ -1,0 +1,448 @@
+package "pdp11_40_kd11_a_bus_port_005"
+
+let fixed = import("machine/ffi")
+let number = import("number")
+let unibus = import("../unibus/unibus")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+# Parsed once at module load; octal constants never enter the instruction hot path.
+let O_160000 = oct("160000")
+let O_600000 = oct("600000")
+let O_000400 = oct("000400")
+
+let IO_VIRTUAL_BASE = O_160000
+let IO_PHYSICAL_BIAS = O_600000
+let MASTER = :kd11_a
+
+# Bare KD11-A (no KT11-D): low 56K bytes map directly; the top 8K-byte
+# processor page is projected onto the 18-bit UNIBUS I/O page.
+let physical = (virtual_word) {
+	let low = fixed.number(virtual_word)
+	if low >= IO_VIRTUAL_BASE {
+		return low + IO_PHYSICAL_BIAS
+	}
+	return low
+}
+
+# Optional processor-internal address translator. The wrapper is supplied by the
+# machine when KT11-D is installed; the bare path remains the exact Cut-4/7
+# PDP-11/40 projection. translate(access, VA) returns a KT-style translation
+# result, internal(cycle, PA, data) handles processor-internal registers, and
+# enabled() tells FAST whether relocation/protection is active.
+let managed = (bus, translate, internal, active, stack_get, stack_set) {
+	return [
+		@kd11a_managed_bus,
+		bus,
+		translate,
+		internal,
+		active,
+		stack_get,
+		stack_set,
+		:none,
+		:ordinary
+	]
+}
+
+# Select a specific KT11-D address space for the final operand of MFPI/MTPI.
+# Address-calculation reads continue to use the ordinary current-space wrapper.
+let space = (bus, mode) {
+	let b = _managed(bus)
+	if not _is_managed(b) {
+		return bus
+	}
+	return [@kd11a_managed_bus, b[0], b[1], b[2], b[3], b[4], b[5], mode, b[7]]
+}
+
+# Mark memory references that are the final reference of a destination
+# calculation. KT11-D maintenance mode (SR0 bit 8) relocates/protects only
+# these references while ordinary management remains disabled.
+let destination = (bus) {
+	let b = _managed(bus)
+	if not _is_managed(b) {
+		return bus
+	}
+	return [@kd11a_managed_bus, b[0], b[1], b[2], b[3], b[4], b[5], b[6], :destination]
+}
+
+let _is_managed = (bus) {
+	return equal(shape(bus), :kd11a_managed_bus)
+}
+
+let _managed = (bus) {
+	if equal(shape(bus), :kd11a_fast_bus) {
+		return bus[0]
+	}
+	return bus
+}
+
+let _unibus = (bus) {
+	let b = _managed(bus)
+	if _is_managed(b) {
+		return b[0]
+	}
+	return b
+}
+
+let _management_enabled = (bus) {
+	let b = _managed(bus)
+	if not _is_managed(b) {
+		return false
+	}
+	return b[3]()
+}
+
+let _translate = (bus, virtual_word, access) {
+	let b = _managed(bus)
+	if not _is_managed(b) {
+		return [@cpu_translation, physical(virtual_word)]
+	}
+	let t = b[1](fixed.number(virtual_word), access, b[6], b[7])
+	if is_error(t) {
+		return t
+	}
+	if equal(shape(t), :kt11d_abort) {
+		return [@cpu_bus_fault, :mmu_abort, t]
+	}
+	if not equal(shape(t), :kt11d_translation) {
+		return [@error, :kd11a_bus, "managed translator returned invalid result"]
+	}
+	return [@cpu_translation, t[1]]
+}
+
+let _internal_cycle = (bus, cycle, physical_address, data) {
+	let b = _managed(bus)
+	if not _is_managed(b) {
+		return :not_internal
+	}
+	return b[2](cycle, physical_address, data)
+}
+
+let stack_value = (bus, mode, active_mode, active_sp) {
+	let b = _managed(bus)
+	if not _is_managed(b) or equal(mode, active_mode) {
+		return active_sp
+	}
+	let hidden = b[4](mode)
+	if is_error(hidden) {
+		return hidden
+	}
+	return fixed.word(hidden)
+}
+
+let switch_stack = (bus, old_mode, new_mode, active_sp) {
+	let b = _managed(bus)
+	if not _is_managed(b) or equal(old_mode, new_mode) {
+		return active_sp
+	}
+	if (not equal(old_mode, :kernel) and not equal(old_mode, :user)) or (not equal(new_mode, :kernel) and not equal(new_mode, :user)) {
+		return active_sp
+	}
+	let saved = b[5](old_mode, fixed.number(active_sp))
+	if is_error(saved) {
+		return saved
+	}
+	return fixed.word(b[4](new_mode))
+}
+
+let write_stack_value = (bus, mode, active_mode, value) {
+	let b = _managed(bus)
+	if not _is_managed(b) or equal(mode, active_mode) {
+		return [@cpu_stack_target, :active, value]
+	}
+	let saved = b[5](mode, fixed.number(value))
+	if is_error(saved) {
+		return saved
+	}
+	return [@cpu_stack_target, :hidden, value]
+}
+
+let _odd = (virtual_word) {
+	let low = fixed.number(virtual_word)
+	return not equal(low, (low / 2 |> truncate()) * 2)
+}
+
+let fast = (bus) {
+	return [@kd11a_fast_bus, bus]
+}
+
+let _is_fast = (bus) {
+	return equal(shape(bus), :kd11a_fast_bus)
+}
+
+let _raw_bus = (bus) {
+	return _unibus(bus)
+}
+
+let _cycle = (bus, cycle, virtual_word, data) {
+	let access = :read
+	if equal(cycle, :datip) {
+		access = :modify
+	}
+	if equal(cycle, :dato) or equal(cycle, :datob) {
+		access = :write
+	}
+	let translated = _translate(bus, virtual_word, access)
+	if not equal(shape(translated), :cpu_translation) {
+		return translated
+	}
+	let p = translated[0]
+	let internal = _internal_cycle(bus, cycle, p, data)
+	if not equal(internal, :not_internal) {
+		if is_error(internal) {
+			return internal
+		}
+		return [@cpu_bus_ok, fixed.word(internal), p]
+	}
+	if _is_fast(bus) {
+		let result = unibus.fast_cycle(_raw_bus(bus), MASTER, cycle, p, data)
+		if equal(shape(result), :no_response) {
+			return [@cpu_bus_fault, :timeout, p]
+		}
+		if is_error(result) {
+			return result
+		}
+		return [@cpu_bus_ok, fixed.word(result[0]), p]
+	}
+	let raw = _raw_bus(bus)
+	let begun = unibus.begin(raw, MASTER, cycle, p, data)
+	if is_error(begun) {
+		return begun
+	}
+	let serviced = unibus.service(raw)
+	if equal(shape(serviced), :no_response) {
+		unibus.timeout(raw, MASTER)
+		return [@cpu_bus_fault, :timeout, p]
+	}
+	if is_error(serviced) {
+		return serviced
+	}
+	let value = serviced[0]
+	let released = unibus.master_release(raw)
+	if is_error(released) {
+		return released
+	}
+	let complete = unibus.slave_release(raw)
+	if is_error(complete) {
+		return complete
+	}
+	return [@cpu_bus_ok, fixed.word(value), p]
+}
+
+# Specialized fetch/read path for a raw UNIBUS in silent FAST mode. The caller
+# has already selected FAST realization, so there is no wrapper/tag rediscovery.
+let read_word_fast = (bus, virtual_word) {
+	if _management_enabled(bus) {
+		return [@cpu_fast_fallback]
+	}
+	if fixed.word_bit(virtual_word, 0) {
+		return [@cpu_bus_fault, :odd_address, physical(virtual_word)]
+	}
+	let p = physical(virtual_word)
+	let result = unibus.fast_dati(_raw_bus(bus), MASTER, p)
+	if equal(shape(result), :no_response) {
+		return [@cpu_bus_fault, :timeout, p]
+	}
+	if is_error(result) {
+		return result
+	}
+	return fixed.word(result)
+}
+
+# Silent FAST instruction-fetch read. Every slave read is real, but UNIBUS
+# transaction accounting is committed in one batch when processor.run yields.
+let fast_fetcher = (bus) {
+	if _management_enabled(bus) {
+		return (virtual_word) {
+			return [@cpu_fast_fallback]
+		}
+	}
+	let binding = unibus.fast_dati_binding(_raw_bus(bus), 0)
+	if equal(binding, :none) {
+		return (virtual_word) {
+			return [@cpu_fast_fallback]
+		}
+	}
+	let low = binding[0]
+	let high = binding[1]
+	let reader = binding[2]
+	return (virtual_word) {
+		if fixed.word_bit(virtual_word, 0) {
+			return [@cpu_bus_fault, :odd_address, physical(virtual_word)]
+		}
+		let p = physical(virtual_word)
+		if (p < low) or (p > high) {
+			return [@cpu_fast_fallback]
+		}
+		return reader(p)
+	}
+}
+
+# Intrinsic FAST binding for direct core-word reads. The caller must preserve
+# UNIBUS accounting and may use this only while execution remains inside the
+# returned admitted physical range.
+let intrinsic_binding = (bus, virtual_word) {
+	if _management_enabled(bus) {
+		return :none
+	}
+	let p = physical(virtual_word)
+	let binding = unibus.fast_store_binding(_raw_bus(bus), p)
+	if equal(binding, :none) {
+		return :none
+	}
+	return [@cpu_intrinsic_binding, binding[0], binding[1], binding[2]]
+}
+
+let read_word_fast_unaccounted = (bus, virtual_word) {
+	if _management_enabled(bus) {
+		return [@cpu_fast_fallback]
+	}
+	if fixed.word_bit(virtual_word, 0) {
+		return [@cpu_bus_fault, :odd_address, physical(virtual_word)]
+	}
+	let p = physical(virtual_word)
+	let result = unibus.fast_dati_unaccounted(_raw_bus(bus), p)
+	let result_shape = shape(result)
+	if equal(result_shape, :no_response) {
+		return [@cpu_bus_fault, :timeout, p]
+	}
+	if equal(result_shape, :error) {
+		return result
+	}
+	return fixed.word(result)
+}
+
+let commit_fast_reads = (bus, count, last_virtual, last_data) {
+	if count <= 0 {
+		return true
+	}
+	return unibus.commit_fast_dati_batch(
+		_raw_bus(bus),
+		MASTER,
+		count,
+		physical(last_virtual),
+		fixed.number(last_data)
+	)
+}
+
+let fetch_word = (bus, virtual_word) {
+	if _odd(virtual_word) {
+		return [@cpu_bus_fault, :odd_address, physical(virtual_word)]
+	}
+	let translated = _translate(bus, virtual_word, :fetch)
+	if not equal(shape(translated), :cpu_translation) {
+		return translated
+	}
+	let p = translated[0]
+	let internal = _internal_cycle(bus, :dati, p, 0)
+	if not equal(internal, :not_internal) {
+		if is_error(internal) {
+			return internal
+		}
+		return [@cpu_bus_ok, fixed.word(internal), p]
+	}
+	let raw = _raw_bus(bus)
+	let begun = unibus.begin(raw, MASTER, :dati, p, 0)
+	if is_error(begun) {
+		return begun
+	}
+	let serviced = unibus.service(raw)
+	if equal(shape(serviced), :no_response) {
+		unibus.timeout(raw, MASTER)
+		return [@cpu_bus_fault, :timeout, p]
+	}
+	if is_error(serviced) {
+		return serviced
+	}
+	let value = serviced[0]
+	let released = unibus.master_release(raw)
+	if is_error(released) {
+		return released
+	}
+	let complete = unibus.slave_release(raw)
+	if is_error(complete) {
+		return complete
+	}
+	return [@cpu_bus_ok, fixed.word(value), p]
+}
+
+let read_word = (bus, virtual_word, modify) {
+	if _odd(virtual_word) {
+		return [@cpu_bus_fault, :odd_address, physical(virtual_word)]
+	}
+	let cycle = :dati
+	if modify {
+		cycle = :datip
+	}
+	return _cycle(bus, cycle, virtual_word, 0)
+}
+
+let read_byte = (bus, virtual_word, modify) {
+	let cycle = :dati
+	if modify {
+		cycle = :datip
+	}
+	let result = _cycle(bus, cycle, virtual_word, 0)
+	if not equal(shape(result), :cpu_bus_ok) {
+		return result
+	}
+	let b = fixed.low_byte(result[0])
+	if _odd(virtual_word) {
+		b = fixed.high_byte(result[0])
+	}
+	return [@cpu_bus_ok, fixed.byte_to_word(b), result[1]]
+}
+
+let write_word = (bus, virtual_word, value) {
+	if _odd(virtual_word) {
+		return [@cpu_bus_fault, :odd_address, physical(virtual_word)]
+	}
+	return _cycle(bus, :dato, virtual_word, fixed.number(value))
+}
+
+let write_byte = (bus, virtual_word, value) {
+	let b = fixed.number(fixed.byte_to_word(fixed.low_byte(value)))
+	let bus_data = b
+	if _odd(virtual_word) {
+		bus_data = b * O_000400
+	}
+	return _cycle(bus, :datob, virtual_word, bus_data)
+}
+
+let management_enabled = (bus) {
+	return _management_enabled(bus)
+}
+
+let priority_pending = (bus) {
+	return unibus.priority_pending(_raw_bus(bus))
+}
+
+let set_init = (bus, asserted) {
+	return unibus.set_init(_raw_bus(bus), asserted)
+}
+
+export(
+	:managed,
+	:space,
+	:destination,
+	:stack_value,
+	:switch_stack,
+	:write_stack_value,
+	:fast,
+	:physical,
+	:fetch_word,
+	:fast_fetcher,
+	:intrinsic_binding,
+	:read_word_fast,
+	:read_word_fast_unaccounted,
+	:commit_fast_reads,
+	:management_enabled,
+	:priority_pending,
+	:set_init,
+	:read_word,
+	:read_byte,
+	:write_word,
+	:write_byte
+)

@@ -83,6 +83,7 @@ func TestBuiltinContextPolicyDefaultsConservative(t *testing.T) {
 	for _, name := range []string{
 		"_first", "_rest", "_length", "_type", "_equal",
 		"_bytes_get", "_machine_word_add", "_bits_and", "_sin_inexact",
+		"_state_machine_compile", "_state_machine_run", "_state_machine_run_until",
 	} {
 		b, ok := g.lookupBuiltin(name)
 		if !ok {

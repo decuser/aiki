@@ -1,0 +1,186 @@
+let test = import("test")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+let inv = import("./invariants")
+let memory_mod = import("./memory")
+let bus_mod = import("../unibus/unibus")
+let machine_mod = import("../machine")
+let views = import("../observe/views")
+
+let step = (s, cycle, address, bus_data, current_word) {
+	let t = sm.transition(s, [@cycle, cycle, address, bus_data, current_word])
+	test.equal(is_error(t[1]), false)
+	test.equal(inv.check(t[0]), true)
+	return t
+}
+
+test.run("core memory admits 8K-word configuration increments", () {
+	test.equal(is_error(sm.new(8192)), false)
+	test.equal(is_error(sm.new(32768)), false)
+	test.equal(is_error(sm.new(122880)), false)
+	test.equal(is_error(sm.new(4096)), true)
+	test.equal(is_error(sm.new(12288)), true)
+	test.equal(is_error(sm.new(126976)), true)
+})
+
+
+test.run("32K words occupy physical byte addresses 000000 through 177777", () {
+	let s = sm.new(32768)
+	test.equal(sm.words(s), 32768)
+	test.equal(sm.bytes(s), 65536)
+	test.equal(sm.high_address(s), 65535)
+})
+
+
+test.run("DATI returns the full selected word without write effect", () {
+	let s = sm.new(32768)
+	let t = step(s, :dati, 100, 0, 4660)
+	test.equal(t[1], [@slave_response, 4660])
+	test.equal(t[2], [])
+	test.equal(sm.counts(t[0])[0], 1)
+})
+
+
+test.run("DATIP returns data and enters explicit pause state", () {
+	let t = step(sm.new(32768), :datip, 101, 0, 4660)
+	test.equal(t[1], [@slave_response, 4660])
+	test.equal(t[2], [])
+	test.equal(sm.phase(t[0]), :paused)
+	test.equal(sm.pause_address(t[0]), 100)
+})
+
+
+test.run("DATIP pause admits only output to accessed word", () {
+	let s = step(sm.new(32768), :datip, 100, 0, 1)[0]
+	test.equal(is_error(sm.transition(s, [@cycle, :dati, 100, 0, 1])[1]), true)
+	test.equal(is_error(sm.transition(s, [@cycle, :dato, 102, 2, 1])[1]), true)
+	let t = step(s, :dato, 101, 2, 1)
+	test.equal(sm.phase(t[0]), :idle)
+	test.equal(sm.pause_address(t[0]), :none)
+})
+
+
+test.run("DATO writes full word and ignores A00 for word selection", () {
+	let even = step(sm.new(32768), :dato, 100, 4660, 0)
+	let odd = step(sm.new(32768), :dato, 101, 4660, 0)
+	test.equal(even[2], [[@write_word, 50, 4660]])
+	test.equal(odd[2], [[@write_word, 50, 4660]])
+})
+
+
+test.run("DATOB even address changes low byte only", () {
+	# 0xABCD, write low byte 0x12 -> 0xAB12
+	let t = step(sm.new(32768), :datob, 100, 18, 43981)
+	test.equal(t[2], [[@write_word, 50, 43794]])
+	test.equal(sm.counts(t[0])[2], 1)
+})
+
+
+test.run("DATOB odd address takes byte from high UNIBUS data lane", () {
+	# 0xABCD, bus D<15:08>=0x34 -> 0x34CD
+	let t = step(sm.new(32768), :datob, 101, 13312, 43981)
+	test.equal(t[2], [[@write_word, 50, 13517]])
+})
+
+
+test.run("out-of-range physical address is rejected", () {
+	let s = sm.new(32768)
+	test.equal(is_error(sm.transition(s, [@cycle, :dati, 65536, 0, 0])[1]), true)
+	test.equal(is_error(sm.transition(s, [@cycle, :dati, -1, 0, 0])[1]), true)
+})
+
+
+test.run("memory wrapper applies returned effects and reads them back", () {
+	let m = memory_mod.new(32768, observer_mod.silent())
+	test.equal(memory_mod.respond(m, :dato, 100, 4660), [@slave_response, 0])
+	test.equal(memory_mod.peek_word(m, 100), 4660)
+	test.equal(memory_mod.respond(m, :dati, 100, 0), [@slave_response, 4660])
+})
+
+
+test.run("memory wrapper preserves opposite byte on DATOB", () {
+	let m = memory_mod.new(32768, observer_mod.silent())
+	memory_mod.respond(m, :dato, 100, 43981)
+	memory_mod.respond(m, :datob, 100, 18)
+	test.equal(memory_mod.peek_word(m, 100), 43794)
+	memory_mod.respond(m, :datob, 101, 13312)
+	test.equal(memory_mod.peek_word(m, 100), 13330)
+})
+
+
+test.run("memory observation is semantically neutral", () {
+	let silent = memory_mod.new(32768, observer_mod.silent())
+	let rec = observer_mod.recording()
+	let traced = memory_mod.new(32768, rec)
+	let a = memory_mod.respond(silent, :dato, 100, 4660)
+	let b = memory_mod.respond(traced, :dato, 100, 4660)
+	test.equal(a, b)
+	test.equal(memory_mod.peek_word(silent, 100), memory_mod.peek_word(traced, 100))
+	test.equal(length(observer_mod.events(rec)) > 0, true)
+})
+
+
+test.run("UNIBUS functional port services core memory and asserts SSYN", () {
+	let observer = observer_mod.silent()
+	let m = memory_mod.new(32768, observer)
+	let b = bus_mod.new(observer)
+	let attached = bus_mod.attach_device(b, :memory, 0, 65535, (cycle, address, data) {
+		return memory_mod.respond(m, cycle, address, data)
+	})
+	test.equal(is_error(attached), false)
+	bus_mod.begin(b, :diagnostic, :dato, 100, 4660)
+	let service = bus_mod.service(b)
+	test.equal(is_error(service), false)
+	test.equal(bus_mod.status(b)[6], true)
+	bus_mod.master_release(b)
+	bus_mod.slave_release(b)
+	bus_mod.begin(b, :diagnostic, :dati, 100, 0)
+	service = bus_mod.service(b)
+	test.equal(service[0], 4660)
+})
+
+
+test.run("UNIBUS miss remains waiting rather than inventing timeout", () {
+	let b = bus_mod.new(observer_mod.silent())
+	bus_mod.begin(b, :diagnostic, :dati, 100, 0)
+	let result = bus_mod.service(b)
+	test.equal(shape(result), :no_response)
+	test.equal(bus_mod.status(b)[0], :waiting_ssyn)
+})
+
+
+test.run("machine default core is 32K words and memory remains configurable", () {
+	let m = machine_mod.new_silent()
+	let bus_status = bus_mod.status(machine_mod.unibus(m))
+	let mem_status = memory_mod.status(machine_mod.core_memory(m))
+	test.equal(length(bus_status[17]), 4)
+	test.equal(bus_status[17][0][0], :core_memory)
+	test.equal(bus_status[17][0][1], 0)
+	test.equal(bus_status[17][0][2], 65535)
+	test.equal(bus_status[17][1][0], :kw11_l)
+	test.equal(bus_status[17][2][0], :kl11)
+	test.equal(bus_status[17][3][0], :rk11)
+	test.equal(mem_status[0], 32768)
+	let larger = machine_mod.new_silent_with_memory_words(65536)
+	test.equal(is_error(larger), false)
+	let larger_status = memory_mod.status(machine_mod.core_memory(larger))
+	test.equal(larger_status[0], 65536)
+	test.equal(bus_mod.status(machine_mod.unibus(larger))[17][0][2], 131071)
+})
+
+
+test.run("diagnostic bus path performs end-to-end core-memory cycle", () {
+	let m = machine_mod.new_silent()
+	test.equal(is_error(machine_mod.diagnostic_bus_cycle(m, :dato, 100, 4660)), false)
+	let result = machine_mod.diagnostic_bus_cycle(m, :dati, 100, 0)
+	test.equal(result[2], 4660)
+})
+
+
+test.run("core memory is an admitted tabbed device view", () {
+	let kinds = views.available()
+	test.equal(kinds[3], "memory")
+	let m = machine_mod.new_silent()
+	let rendered = views.render(m, machine_mod, "memory")
+	test.equal(type(rendered), :string)
+})

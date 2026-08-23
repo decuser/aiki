@@ -1,0 +1,20 @@
+package "pdp11_40_kw11_l_monitor_005"
+
+let clock_mod = import("./clock")
+let sm = import("./state_machine")
+let inst = import("../observe/instruments")
+
+# Read-only hardware instrument. Machine-facing values remain octal; line phase
+# is shown as the exact integer numerator used by the virtual-time accumulator.
+let render = (clock) {
+	let s = clock_mod.status(clock)
+	let text = "KW11-L  LINE TIME CLOCK\n\n"
+	text = text + "LKS " + inst.oct(sm.LKS, 6) + "   VECTOR " + inst.oct(sm.VECTOR, 6) + "   PRIORITY BR6\n"
+	text = text + "RATE " + to_str(s[0]) + " HZ\n\n"
+	text = text + "IE " + inst.lamp(s[2]) + "   MON " + inst.lamp(s[3]) + "   REQUEST " + inst.lamp(s[4]) + "\n\n"
+	text = text + "LKS " + inst.oct(s[1], 6) + "   PHASE " + to_str(s[5]) + "/1000000000\n"
+	text = text + "PULSES " + inst.oct(s[6], 6) + "   INTERRUPTS " + inst.oct(s[7], 6) + "\n"
+	return text
+}
+
+export(:render)

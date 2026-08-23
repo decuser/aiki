@@ -1,0 +1,137 @@
+Experiment 005 — PDP-11/40 Reconstruction
+Cuts 1-6 — console + UNIBUS + core + KD11-A + power + device-instrument UI
+
+Aiki executable: /home/wsenn/forge/dev/aiki/aiki
+Aiki version:    aiki v0.4.0-alpha-39-1-ga5d0402-dirty
+
+---- experiments/005-pdp11-40/experiment/console_integration_test.ai
+PASS experiments/005-pdp11-40/experiment/console_integration_test.ai
+
+27 tests, 27 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/core_memory/core_memory_test.ai
+PASS experiments/005-pdp11-40/experiment/core_memory/core_memory_test.ai
+
+68 tests, 68 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/cut4_addressing_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/cut4_addressing_test.ai
+
+20 tests, 20 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/cut4_alu_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/cut4_alu_test.ai
+
+46 tests, 46 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/cut4_execute_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/cut4_execute_test.ai
+
+27 tests, 27 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/cut4_foundation_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/cut4_foundation_test.ai
+
+24 tests, 24 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/cut4_integration_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/cut4_integration_test.ai
+
+21 tests, 21 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/cut4_interrupt_trace_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/cut4_interrupt_trace_test.ai
+
+23 tests, 23 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/cut4_invariants_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/cut4_invariants_test.ai
+
+4 tests, 4 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/cut4_processor_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/cut4_processor_test.ai
+
+39 tests, 39 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/cut4_stack_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/cut4_stack_test.ai
+
+18 tests, 18 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kd11_a/kd11_a_control_test.ai
+PASS experiments/005-pdp11-40/experiment/kd11_a/kd11_a_control_test.ai
+
+26 tests, 26 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kl11/integration_test.ai
+PASS experiments/005-pdp11-40/experiment/kl11/integration_test.ai
+
+18 tests, 18 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kl11/kl11_test.ai
+PASS experiments/005-pdp11-40/experiment/kl11/kl11_test.ai
+
+46 tests, 46 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/kw11_l/kw11_l_test.ai
+PASS experiments/005-pdp11-40/experiment/kw11_l/kw11_l_test.ai
+
+44 tests, 44 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/ky11_d/ky11_d_test.ai
+PASS experiments/005-pdp11-40/experiment/ky11_d/ky11_d_test.ai
+
+16 tests, 16 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/ky11_d/monitor_test.ai
+PASS experiments/005-pdp11-40/experiment/ky11_d/monitor_test.ai
+
+14 tests, 14 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/observe/instrument_views_test.ai
+PASS experiments/005-pdp11-40/experiment/observe/instrument_views_test.ai
+
+27 tests, 27 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/observe/view_activity_test.ai
+PASS experiments/005-pdp11-40/experiment/observe/view_activity_test.ai
+
+9 tests, 9 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/power_system/power_integration_test.ai
+PASS experiments/005-pdp11-40/experiment/power_system/power_integration_test.ai
+
+27 tests, 27 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/power_system/power_system_test.ai
+PASS experiments/005-pdp11-40/experiment/power_system/power_system_test.ai
+
+27 tests, 27 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/timing/cut7_dec_timing_test.ai
+PASS experiments/005-pdp11-40/experiment/timing/cut7_dec_timing_test.ai
+
+21 tests, 21 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/timing/cut7_fast_equivalence_test.ai
+PASS experiments/005-pdp11-40/experiment/timing/cut7_fast_equivalence_test.ai
+
+22 tests, 22 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/timing/scheduler_test.ai
+PASS experiments/005-pdp11-40/experiment/timing/scheduler_test.ai
+
+7 tests, 7 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/timing/timegate_test.ai
+PASS experiments/005-pdp11-40/experiment/timing/timegate_test.ai
+
+10 tests, 10 passed, 0 failed
+
+---- experiments/005-pdp11-40/experiment/unibus/unibus_test.ai
+PASS experiments/005-pdp11-40/experiment/unibus/unibus_test.ai
+
+91 tests, 91 passed, 0 failed
+
+CUT 1-6 FOCUSED ACCEPTANCE PASS

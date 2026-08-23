@@ -1,0 +1,59 @@
+let test = import("test")
+let number = import("number")
+let observer_mod = import("../observe/observer")
+let panel = import("./panel")
+let sm = import("./state_machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+test.run("KY11-D LOCK leaves Switch register available but blocks controls", () {
+	let observer = observer_mod.recording()
+	let p = panel.new(observer)
+	test.equal(shape(panel.set_power(p, :lock)), :ky11d_signal)
+	test.equal(panel.set_switch(p, oct("123456")), true)
+	test.equal(shape(panel.press(p, :load_adrs)), :error)
+	test.equal(panel.status(p)[2], oct("123456"))
+})
+
+
+test.run("KY11-D emits actions without interpreting CPU semantics", () {
+	let p = panel.new(observer_mod.silent())
+	panel.set_switch(p, oct("1000"))
+	test.equal(panel.press(p, :cont), [@ky11d_signal, :action, :cont, oct("1000")])
+	test.equal(panel.press(p, :start), [@ky11d_signal, :action, :start, oct("1000")])
+})
+
+
+test.run("KY11-D displays are processor-driven inputs", () {
+	let p = panel.new(observer_mod.silent())
+	test.equal(panel.drive_display(p, oct("123456"), oct("65432")), true)
+	test.equal(panel.status(p)[3], oct("123456"))
+	test.equal(panel.status(p)[4], oct("65432"))
+})
+
+
+test.run("KY11-D transition is explicit and leaves input state unchanged", () {
+	let before = sm.new()
+	let transition = sm.transition(before, [@power, :lock])
+	test.equal(sm.power(before), :power)
+	test.equal(sm.power(transition[0]), :lock)
+	test.equal(transition[1], [@ky11d_signal, :power, :lock])
+})
+
+
+test.run("KY11-D momentary action is a state-preserving transition", () {
+	let before = sm.new()
+	let transition = sm.transition(before, [@press, :cont])
+	test.equal(transition[0], before)
+	test.equal(transition[1], [@ky11d_signal, :action, :cont, 0])
+})
+
+
+test.run("KY11-D LOCK rejects controls without changing state", () {
+	let locked = sm.transition(sm.new(), [@power, :lock])[0]
+	let transition = sm.transition(locked, [@press, :start])
+	test.equal(transition[0], locked)
+	test.equal(is_error(transition[1]), true)
+})

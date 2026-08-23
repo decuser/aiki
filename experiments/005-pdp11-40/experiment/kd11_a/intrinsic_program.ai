@@ -1,0 +1,292 @@
+package "pdp11_40_kd11_a_intrinsic_program_005"
+
+let number = import("number")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+# Generic intrinsic op ids. These are state-machine mechanism, not PDP opcodes.
+let OP_SET = 0
+let OP_ADD = 1
+let OP_COPY = 2
+let OP_AND = 3
+let OP_OR = 4
+let OP_SHL = 6
+let OP_SHR = 7
+let OP_LOAD_WORD = 8
+let OP_STORE_WORD = 9
+
+# Intrinsic slots mirror the fixed-width KD11-A architectural register store,
+# followed by private scratch/accounting slots used only inside a FAST batch.
+let R0 = 0
+let R1 = 1
+let R2 = 2
+let R3 = 3
+let R4 = 4
+let R5 = 5
+let SP = 6
+let PC = 7
+let PSW = 8
+let IR = 9
+let TMP_INDEX = 10
+let TMP = 11
+let BUDGET = 12
+let INSNS = 13
+let READS = 14
+let LAST_ADDR = 15
+let LAST_DATA = 16
+let STOP_REASON = 17
+let MOV_COUNT = 18
+let INC_COUNT = 19
+let SOB_TAKEN_COUNT = 20
+let SOB_NOT_COUNT = 21
+let HALT_COUNT = 22
+let SLOT_COUNT = 23
+
+let EVENT_RUN = 1
+let EVENT_COMMIT = 2
+let S_FETCH = 0
+let S_DECODE = 1
+let S_STOP = 2
+let S_INIT = 3
+let STOP_HALT = 1
+let STOP_BUDGET = 2
+let STOP_UNSUPPORTED = 3
+
+let M16 = 65535
+let SIGN = 32768
+let PSW_N = 8
+let PSW_Z = 4
+let PSW_V = 2
+let PSW_CLEAR_NZV = 65521
+
+let _set = (slot, value) {
+	return [OP_SET, slot, value]
+}
+
+let _add = (slot, value) {
+	return [OP_ADD, slot, value]
+}
+
+let _copy = (dst, src) {
+	return [OP_COPY, dst, 0, src]
+}
+
+let _and = (slot, value) {
+	return [OP_AND, slot, value]
+}
+
+let _or = (slot, value) {
+	return [OP_OR, slot, value]
+}
+
+let _shr = (slot, count) {
+	return [OP_SHR, slot, count]
+}
+
+let _load = (dst, binding, index_slot) {
+	return [OP_LOAD_WORD, dst, binding, index_slot]
+}
+
+let _store = (src, binding, index_slot) {
+	return [OP_STORE_WORD, src, binding, index_slot]
+}
+
+let _guard = (state, slot, mask, value, next, ops) {
+	return [state, EVENT_RUN, slot, mask, value, next, ops, -1, -1]
+}
+
+let _always = (state, next, ops) {
+	return [state, EVENT_RUN, -1, 0, 0, next, ops, -1, -1]
+}
+
+let _complete = () {
+	return [_add(INSNS, 1), _add(BUDGET, M16)]
+}
+
+let build = () {
+	let transitions = []
+	let next_state = 4
+	let alloc = () {
+		let s = next_state
+		next_state = next_state + 1
+		return s
+	}
+	# Import the ten architectural words from the bound register store inside
+	# the admitted machine. This avoids materializing/converting each register
+	# through Aiki at every FAST batch boundary.
+	let init_ops = [_set(TMP_INDEX, 0)]
+	let init_reg = 0
+	while init_reg < 10 {
+		init_ops = append(init_ops, _load(init_reg, 1, TMP_INDEX))
+		init_ops = append(init_ops, _add(TMP_INDEX, 1))
+		init_reg = init_reg + 1
+	}
+	transitions = append(transitions, _always(S_INIT, S_FETCH, init_ops))
+	# A FAST batch stops before fetching when its architectural instruction
+	# budget is exhausted. Otherwise fetch one real word from bound core memory.
+	transitions = append(
+		transitions,
+		_guard(S_FETCH, BUDGET, M16, 0, S_STOP, [_set(STOP_REASON, STOP_BUDGET)])
+	)
+	transitions = append(transitions, _always(S_FETCH, S_DECODE, [
+		_copy(TMP_INDEX, PC),
+		_shr(TMP_INDEX, 1),
+		_load(IR, 0, TMP_INDEX),
+		_add(READS, 1),
+		_copy(LAST_ADDR, PC),
+		_copy(LAST_DATA, IR)
+	]))
+	# HALT. PC advances over the fetched instruction before processor mode changes.
+	transitions = append(transitions, _guard(S_DECODE, IR, M16, oct("000000"), S_STOP, [
+		_add(PC, 2),
+		_add(INSNS, 1),
+		_add(BUDGET, M16),
+		_add(HALT_COUNT, 1),
+		_set(STOP_REASON, STOP_HALT)
+	]))
+	# MOV #word,Rn. Aiki declares all eight register forms; Go sees only masked
+	# state-machine transitions and fixed-width slot operations.
+	let reg = 0
+	while reg < 8 {
+		let zstate = alloc()
+		let nstate = alloc()
+		let opcode = oct("012700") + reg
+		transitions = append(transitions, _guard(S_DECODE, IR, M16, opcode, zstate, [
+			_add(PC, 2),
+			_copy(TMP_INDEX, PC),
+			_shr(TMP_INDEX, 1),
+			_load(TMP, 0, TMP_INDEX),
+			_add(READS, 1),
+			_copy(LAST_ADDR, PC),
+			_copy(LAST_DATA, TMP),
+			_copy(reg, TMP),
+			_add(PC, 2),
+			_and(PSW, PSW_CLEAR_NZV)
+		]))
+		transitions = append(transitions, _guard(zstate, reg, M16, 0, nstate, [_or(PSW, PSW_Z)]))
+		transitions = append(transitions, _always(zstate, nstate, []))
+		transitions = append(transitions, _guard(nstate, reg, SIGN, SIGN, S_FETCH, [
+			_or(PSW, PSW_N),
+			_add(INSNS, 1),
+			_add(BUDGET, M16),
+			_add(MOV_COUNT, 1)
+		]))
+		transitions = append(transitions, _always(nstate, S_FETCH, [
+			_add(INSNS, 1),
+			_add(BUDGET, M16),
+			_add(MOV_COUNT, 1)
+		]))
+		reg = reg + 1
+	}
+	# INC Rn. N/Z/V are derived from the resulting 16-bit value; C is untouched.
+	reg = 0
+	while reg < 8 {
+		let zstate = alloc()
+		let nstate = alloc()
+		let vstate = alloc()
+		let opcode = oct("005200") + reg
+		transitions = append(transitions, _guard(S_DECODE, IR, M16, opcode, zstate, [
+			_add(reg, 1),
+			_add(PC, 2),
+			_and(PSW, PSW_CLEAR_NZV)
+		]))
+		transitions = append(transitions, _guard(zstate, reg, M16, 0, nstate, [_or(PSW, PSW_Z)]))
+		transitions = append(transitions, _always(zstate, nstate, []))
+		transitions = append(transitions, _guard(nstate, reg, SIGN, SIGN, vstate, [_or(PSW, PSW_N)]))
+		transitions = append(transitions, _always(nstate, vstate, []))
+		transitions = append(transitions, _guard(vstate, reg, M16, SIGN, S_FETCH, [
+			_or(PSW, PSW_V),
+			_add(INSNS, 1),
+			_add(BUDGET, M16),
+			_add(INC_COUNT, 1)
+		]))
+		transitions = append(transitions, _always(vstate, S_FETCH, [
+			_add(INSNS, 1),
+			_add(BUDGET, M16),
+			_add(INC_COUNT, 1)
+		]))
+		reg = reg + 1
+	}
+	# SOB Rn,offset. The declaration is expanded in Aiki for all register/offset
+	# combinations. This is intentionally table generation, not native PDP logic.
+	reg = 0
+	while reg < 8 {
+		let offset = 0
+		while offset < 64 {
+			let sobstate = alloc()
+			let opcode = oct("077000") + (reg * 64) + offset
+			transitions = append(transitions, _guard(S_DECODE, IR, M16, opcode, sobstate, [
+				_add(reg, M16),
+				_add(PC, 2)
+			]))
+			transitions = append(transitions, _guard(sobstate, reg, M16, 0, S_FETCH, [
+				_add(INSNS, 1),
+				_add(BUDGET, M16),
+				_add(SOB_NOT_COUNT, 1)
+			]))
+			let back = 0
+			if offset > 0 {
+				back = 65536 - (offset * 2)
+			}
+			transitions = append(transitions, _always(sobstate, S_FETCH, [
+				_add(PC, back),
+				_add(INSNS, 1),
+				_add(BUDGET, M16),
+				_add(SOB_TAKEN_COUNT, 1)
+			]))
+			offset = offset + 1
+		}
+		reg = reg + 1
+	}
+	# Architectural register commit is a distinct admitted event. FAST execution
+	# remains isolated until the caller has successfully committed external bus
+	# accounting; one generic state-machine step then copies all ten fixed-width
+	# architectural slots into the bound register word store.
+	let commit_ops = [_set(TMP_INDEX, 0)]
+	reg = 0
+	while reg < 10 {
+		commit_ops = append(commit_ops, _store(reg, 1, TMP_INDEX))
+		commit_ops = append(commit_ops, _add(TMP_INDEX, 1))
+		reg = reg + 1
+	}
+	transitions = append(transitions, [S_STOP, EVENT_COMMIT, -1, 0, 0, S_STOP, commit_ops, -1, -1])
+	# Unsupported decode is a clean isolated stop. The candidate path has not
+	# mutated architectural state or bus accounting, so the caller can fall back.
+	transitions = append(transitions, _always(S_DECODE, S_STOP, [_set(STOP_REASON, STOP_UNSUPPORTED)]))
+	return [@intrinsic_program, next_state, SLOT_COUNT, S_INIT, transitions]
+}
+
+export(
+	:build,
+	:S_STOP,
+	:S_FETCH,
+	:EVENT_RUN,
+	:EVENT_COMMIT,
+	:STOP_HALT,
+	:STOP_BUDGET,
+	:STOP_UNSUPPORTED,
+	:R0,
+	:R1,
+	:R2,
+	:R3,
+	:R4,
+	:R5,
+	:SP,
+	:PC,
+	:PSW,
+	:IR,
+	:BUDGET,
+	:INSNS,
+	:READS,
+	:LAST_ADDR,
+	:LAST_DATA,
+	:STOP_REASON,
+	:MOV_COUNT,
+	:INC_COUNT,
+	:SOB_TAKEN_COUNT,
+	:SOB_NOT_COUNT,
+	:HALT_COUNT,
+	:SLOT_COUNT
+)

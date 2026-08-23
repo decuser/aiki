@@ -1,0 +1,33 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let observer = import("../observe/observer")
+let processor = import("./processor")
+let invariants = import("./invariants")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+test.run("KD11-A initial state satisfies local invariants", () {
+	let cpu = processor.new(observer.silent())
+	test.equal(invariants.check(cpu), true)
+})
+
+
+test.run("KD11-A pending BR and power inputs preserve local invariants", () {
+	let cpu = processor.new(observer.silent())
+	processor.request_interrupt(cpu, 6, w("000100"))
+	test.equal(invariants.check(cpu), true)
+	processor.request_power_event(cpu, :fail)
+	test.equal(invariants.check(cpu), true)
+})
+
+
+test.run("KD11-A opcode ownership boundaries remain explicit", () {
+	test.equal(invariants.opcode_map(), true)
+})

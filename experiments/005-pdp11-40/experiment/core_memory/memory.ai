@@ -1,0 +1,195 @@
+package "pdp11_40_core_memory_005"
+
+let store = import("store")
+let fixed_store = import("store/ffi")
+let fixed = import("machine/ffi")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+let invariant = import("./invariants")
+
+let S_STATE = 0
+let S_WORD_STORE = 1
+let S_OBSERVER = 2
+let S_WORDS = 3
+
+let new = (words, observer) {
+	let initial = sm.new(words)
+	if is_error(initial) {
+		return initial
+	}
+	let memory = store.new(S_WORDS)
+	store.set(memory, S_STATE, initial)
+	store.set(memory, S_WORD_STORE, fixed_store.new_word(words))
+	store.set(memory, S_OBSERVER, observer)
+	return memory
+}
+
+let _emit = (memory, kind, detail) {
+	observer_mod.emit(store.get(memory, S_OBSERVER), [@event, :core_memory, kind, detail])
+	return true
+}
+
+let _apply_effects = (memory, effects) {
+	let backing = store.get(memory, S_WORD_STORE)
+	let i = 0
+	while i < length(effects) {
+		match effects[i] {
+			[@write_word, index, value] {
+				fixed_store.set(backing, index, fixed.word(value))
+			}
+			_ {
+			}
+		}
+		i = i + 1
+	}
+	return true
+}
+
+let respond = (memory, cycle, address, bus_data) {
+	let before = store.get(memory, S_STATE)
+	let word_index = truncate(address / 2)
+	if (word_index < 0) or (word_index >= sm.words(before)) {
+		return [@error, :core_memory, "physical address is outside configured core memory"]
+	}
+	let current_word = fixed.number(fixed_store.get(store.get(memory, S_WORD_STORE), word_index))
+	let t = sm.transition(before, [@cycle, cycle, address, bus_data, current_word])
+	if is_error(t[1]) {
+		if observer_mod.enabled(store.get(memory, S_OBSERVER)) {
+			_emit(memory, :rejected, [[@cycle, cycle, address, bus_data], before, t[1]])
+		}
+		return t[1]
+	}
+	if is_error(invariant.check(t[0])) {
+		return [@error, :invariant, "core-memory transition produced invalid state"]
+	}
+	_apply_effects(memory, t[2])
+	store.set(memory, S_STATE, t[0])
+	if observer_mod.enabled(store.get(memory, S_OBSERVER)) {
+		_emit(memory, :transition, [[@cycle, cycle, address, bus_data], before, t[0], t[1], t[2]])
+	}
+	return t[1]
+}
+
+let respond_admitted = (memory, cycle, address, bus_data) {
+	let before = store.get(memory, S_STATE)
+	let backing = store.get(memory, S_WORD_STORE)
+	let word_index = truncate(address / 2)
+	let current_word = fixed.number(fixed_store.get(backing, word_index))
+	let t = sm.transition_admitted(before, cycle, address, bus_data, current_word)
+	if is_error(t[1]) {
+		return t[1]
+	}
+	_apply_effects(memory, t[2])
+	store.set(memory, S_STATE, t[0])
+	return t[1]
+}
+
+# Silent FAST DATI path for an already-admitted core-memory address. This is a
+# derived realization of transition_admitted(:dati): same returned word and
+# same visible final state/counters, without generic transition/effect packaging.
+let respond_dati_fast = (memory, address) {
+	let before = store.get(memory, S_STATE)
+	let backing = store.get(memory, S_WORD_STORE)
+	let word_index = truncate(address / 2)
+	let value = fixed.number(fixed_store.get(backing, word_index))
+	# Preserve the exact public state shape: words, idle, no DATIP pause, last
+	# cycle/address/data, read+1, unchanged write counters.
+	let next = [
+		@core_memory_state,
+		before[0],
+		:idle,
+		:none,
+		:dati,
+		address,
+		value,
+		before[6] + 1,
+		before[7],
+		before[8]
+	]
+	store.set(memory, S_STATE, next)
+	return [@slave_response, value]
+}
+
+# Silent FAST DATI read with accounting deferred to the enclosing run batch.
+# The backing-store read is real; only diagnostic last-cycle/count state waits.
+let respond_dati_unaccounted = (memory, address) {
+	let backing = store.get(memory, S_WORD_STORE)
+	let word_index = truncate(address / 2)
+	return [@slave_response, fixed.number(fixed_store.get(backing, word_index))]
+}
+
+let commit_dati_batch = (memory, count, last_address, last_data) {
+	if count <= 0 {
+		return true
+	}
+	let before = store.get(memory, S_STATE)
+	let next = [
+		@core_memory_state,
+		before[0],
+		:idle,
+		:none,
+		:dati,
+		last_address,
+		last_data,
+		before[6] + count,
+		before[7],
+		before[8]
+	]
+	store.set(memory, S_STATE, next)
+	return true
+}
+
+# Bind the immutable backing-store handle once for a silent FAST run. The
+# returned closure performs only the admitted fixed-word read; accounting is
+# committed separately at the run boundary.
+let fast_reader = (memory) {
+	let backing = store.get(memory, S_WORD_STORE)
+	return (address) {
+		return fixed_store.get(backing, truncate(address / 2))
+	}
+}
+
+let fast_store = (memory) {
+	return store.get(memory, S_WORD_STORE)
+}
+
+let state = (memory) {
+	return store.get(memory, S_STATE)
+}
+
+let peek_word = (memory, address) {
+	let s = state(memory)
+	if (address < 0) or (address > sm.high_address(s)) {
+		return [@error, :core_memory, "physical address is outside configured core memory"]
+	}
+	return fixed.number(fixed_store.get(store.get(memory, S_WORD_STORE), truncate(address / 2)))
+}
+
+let status = (memory) {
+	let s = state(memory)
+	return [
+		@core_memory_status,
+		sm.words(s),
+		sm.high_address(s),
+		sm.phase(s),
+		sm.pause_address(s),
+		sm.last_cycle(s),
+		sm.last_address(s),
+		sm.last_data(s),
+		sm.counts(s)
+	]
+}
+
+export(
+	:new,
+	:respond,
+	:respond_admitted,
+	:respond_dati_fast,
+	:respond_dati_unaccounted,
+	:commit_dati_batch,
+	:fast_reader,
+	:fast_store,
+	:state,
+	:peek_word,
+	:status
+)

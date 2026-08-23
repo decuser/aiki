@@ -1,0 +1,193 @@
+package "pdp11_40_kl11_005"
+
+let store = import("store")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+let invariant = import("./invariants")
+
+let S_STATE = 0
+let S_OBSERVER = 1
+let S_OUTPUT = 2
+let S_EFFECTS = 3
+let S_WORDS = 4
+
+let new = (observer) {
+	let d = store.new(S_WORDS)
+	store.set(d, S_STATE, sm.new())
+	store.set(d, S_OBSERVER, observer)
+	store.set(d, S_OUTPUT, [])
+	store.set(d, S_EFFECTS, [])
+	return d
+}
+
+let _emit = (d, kind, detail) {
+	let obs = store.get(d, S_OBSERVER)
+	if observer_mod.enabled(obs) {
+		observer_mod.emit(obs, [@event, :kl11, kind, detail])
+	}
+	return true
+}
+
+let _step = (d, event) {
+	let before = store.get(d, S_STATE)
+	let t = sm.transition(before, event)
+	if is_error(t[1]) {
+		return [t[1], []]
+	}
+	let valid = invariant.check(t[0])
+	if is_error(valid) {
+		return [valid, []]
+	}
+	store.set(d, S_STATE, t[0])
+	store.set(d, S_EFFECTS, t[2])
+	_emit(d, :transition, [event, before, t[0], t[1], t[2]])
+	return [t[1], t[2]]
+}
+
+let _word_for_address = (address, value) {
+	if not equal(address - (truncate(address / 2) * 2), 0) {
+		return truncate(value / 256) * 256
+	}
+	return value
+}
+
+let respond = (d, cycle, address, data) {
+	let odd = address - (truncate(address / 2) * 2)
+	let base = address - odd
+	if equal(base, sm.TKS) {
+		if equal(cycle, :dati) or equal(cycle, :datip) {
+			let r = _step(d, [@read_tks])
+			if is_error(r[0]) {
+				return r[0]
+			}
+			return [@slave_response, _word_for_address(address, r[0][0])]
+		}
+		if equal(cycle, :datob) and not equal(odd, 0) {
+			return [@slave_response, 0]
+		}
+		if equal(cycle, :dato) or equal(cycle, :datob) {
+			return _step(d, [@write_tks, data])[0]
+		}
+	}
+	if equal(base, sm.TKB) {
+		if equal(cycle, :dati) or equal(cycle, :datip) {
+			let r = _step(d, [@read_tkb])
+			if is_error(r[0]) {
+				return r[0]
+			}
+			return [@slave_response, _word_for_address(address, r[0][0])]
+		}
+		return [@slave_response, 0]
+	}
+	if equal(base, sm.TPS) {
+		if equal(cycle, :dati) or equal(cycle, :datip) {
+			let r = _step(d, [@read_tps])
+			if is_error(r[0]) {
+				return r[0]
+			}
+			return [@slave_response, _word_for_address(address, r[0][0])]
+		}
+		if equal(cycle, :datob) and not equal(odd, 0) {
+			return [@slave_response, 0]
+		}
+		if equal(cycle, :dato) or equal(cycle, :datob) {
+			return _step(d, [@write_tps, data])[0]
+		}
+	}
+	if equal(base, sm.TPB) {
+		if equal(cycle, :dati) or equal(cycle, :datip) {
+			return _step(d, [@read_tpb])[0]
+		}
+		if equal(cycle, :dato) or equal(cycle, :datob) {
+			return _step(d, [@write_tpb, data])[0]
+		}
+	}
+	return [@error, :kl11, "address outside KL11 register block"]
+}
+
+let init = (d) {
+	return _step(d, [@init])
+}
+
+let host_receive = (d, byte) {
+	return _step(d, [@host_rx_start, byte])
+}
+
+let receive_done = (d, byte) {
+	return _step(d, [@rx_done, byte])
+}
+
+let transmit_done = (d) {
+	let r = _step(d, [@tx_done])
+	if is_error(r[0]) {
+		return r
+	}
+	let i = 0
+	while i < length(r[1]) {
+		if equal(shape(r[1][i]), :tx_output) {
+			store.set(d, S_OUTPUT, append(store.get(d, S_OUTPUT), r[1][i][0]))
+		}
+		i = i + 1
+	}
+	return r
+}
+
+let interrupt_ack = (d, side) {
+	return _step(d, [@interrupt_ack, side])
+}
+
+let take_effects = (d) {
+	let effects = store.get(d, S_EFFECTS)
+	store.set(d, S_EFFECTS, [])
+	return effects
+}
+
+let state = (d) {
+	return store.get(d, S_STATE)
+}
+
+let output = (d) {
+	return store.get(d, S_OUTPUT)
+}
+
+let clear_output = (d) {
+	store.set(d, S_OUTPUT, [])
+	return true
+}
+
+let status = (d) {
+	let s = state(d)
+	return [
+		@kl11_status,
+		sm.tks_word(s),
+		sm.rx_data(s),
+		sm.tps_word(s),
+		sm.tx_data(s),
+		sm.rx_busy(s),
+		sm.rx_done(s),
+		sm.rx_ie(s),
+		sm.rx_request(s),
+		sm.tx_ready(s),
+		sm.tx_ie(s),
+		sm.tx_request(s),
+		sm.maint(s),
+		sm.rx_chars(s),
+		sm.tx_chars(s),
+		output(d)
+	]
+}
+
+export(
+	:new,
+	:respond,
+	:init,
+	:host_receive,
+	:receive_done,
+	:transmit_done,
+	:interrupt_ack,
+	:take_effects,
+	:state,
+	:status,
+	:output,
+	:clear_output
+)

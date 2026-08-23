@@ -1,0 +1,111 @@
+package "pdp11_40_kd11_a_psw_005"
+
+let fixed = import("machine/ffi")
+let number = import("number")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+# Parsed once at module load; octal constants never enter the instruction hot path.
+let O_177437 = oct("177437")
+let O_040 = oct("040")
+
+let C = 0
+let V = 1
+let Z = 2
+let N = 3
+let T = 4
+
+let flag = (psw, bit) {
+	return fixed.word_bit(psw, bit)
+}
+
+let set_flag = (psw, bit, value) {
+	return fixed.word_set_bit(psw, bit, value)
+}
+
+let c = (psw) {
+	return fixed.word_bit(psw, C)
+}
+
+let v = (psw) {
+	return fixed.word_bit(psw, V)
+}
+
+let z = (psw) {
+	return fixed.word_bit(psw, Z)
+}
+
+let n = (psw) {
+	return fixed.word_bit(psw, N)
+}
+
+let t = (psw) {
+	return fixed.word_bit(psw, T)
+}
+
+let set_nz_word = (psw, value) {
+	psw = fixed.word_set_bit(psw, N, fixed.word_sign(value))
+	psw = fixed.word_set_bit(psw, Z, fixed.word_zero(value))
+	return psw
+}
+
+let set_nz_byte = (psw, value) {
+	psw = fixed.word_set_bit(psw, N, fixed.word_bit(value, 7))
+	psw = fixed.word_set_bit(psw, Z, fixed.byte_zero(fixed.low_byte(value)))
+	return psw
+}
+
+let current_mode = (psw) {
+	let code = fixed.word_field(psw, 14, 2)
+	if equal(code, 0) {
+		return :kernel
+	}
+	if equal(code, 3) {
+		return :user
+	}
+	return :illegal
+}
+
+let previous_mode = (psw) {
+	let code = fixed.word_field(psw, 12, 2)
+	if equal(code, 0) {
+		return :kernel
+	}
+	if equal(code, 3) {
+		return :user
+	}
+	return :illegal
+}
+
+let priority = (psw) {
+	return fixed.word_field(psw, 5, 3)
+}
+
+let set_priority = (psw, level) {
+	# clear bits 7:5, then OR level << 5
+	let cleared = fixed.word_and(psw, fixed.word(O_177437))
+	return fixed.word_or(cleared, fixed.word(level * O_040))
+}
+
+export(
+	:C,
+	:V,
+	:Z,
+	:N,
+	:T,
+	:flag,
+	:set_flag,
+	:c,
+	:v,
+	:z,
+	:n,
+	:t,
+	:set_nz_word,
+	:set_nz_byte,
+	:current_mode,
+	:previous_mode,
+	:priority,
+	:set_priority
+)

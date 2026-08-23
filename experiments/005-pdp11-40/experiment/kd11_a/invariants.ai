@@ -1,0 +1,80 @@
+package "pdp11_40_kd11_a_invariants_005"
+
+let fixed = import("machine/ffi")
+let number = import("number")
+let decode = import("./decode")
+let processor = import("./processor")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+# Local KD11-A control invariants. These deliberately use only the public
+# processor status projection rather than depending on its store layout.
+let check = (cpu) {
+	let s = processor.status(cpu)
+	let phase = s[0]
+	let mode = s[1]
+	let br = s[9]
+	let vector = s[10]
+	let power = s[11]
+	if equal(phase, :halted) and not equal(mode, :halted) {
+		return [@error, :invariant, "halted KD11-A phase requires halted mode"]
+	}
+	if equal(phase, :waiting) and not equal(mode, :waiting) {
+		return [@error, :invariant, "waiting KD11-A phase requires waiting mode"]
+	}
+	if equal(phase, :fatal) and not equal(mode, :fatal) {
+		return [@error, :invariant, "fatal KD11-A phase requires fatal mode"]
+	}
+	if equal(phase, :reset_asserted) and not equal(mode, :running) {
+		return [@error, :invariant, "RESET assertion is a running processor phase"]
+	}
+	if not equal(br, -1) and (br < 4 or br > 7) {
+		return [@error, :invariant, "pending KD11-A interrupt must be BR4..BR7"]
+	}
+	if equal(br, -1) and not fixed.same(vector, w("000000")) {
+		return [@error, :invariant, "no pending interrupt may retain a vector"]
+	}
+	if not equal(power, :none) and not equal(power, :fail) and not equal(power, :restore) {
+		return [@error, :invariant, "invalid KD11-A power event"]
+	}
+	return true
+}
+
+# Instruction-space ownership boundaries that are easy to accidentally blur.
+# Optional processor/MMU opcodes remain identifiable but are not implemented by
+# the basic KD11-A cut; register-mode JMP/JSR are instruction-illegal forms.
+let opcode_map = () {
+	if not equal(decode.class(w("000100")), decode.K_JMP) {
+		return [@error, :invariant, "JMP opcode ownership drift"]
+	}
+	if not equal(decode.class(w("004000")), decode.K_JSR) {
+		return [@error, :invariant, "JSR opcode ownership drift"]
+	}
+	if not equal(decode.class(w("070000")), decode.K_OPTION) {
+		return [@error, :invariant, "EIS opcode ownership drift"]
+	}
+	if not equal(decode.class(w("075000")), decode.K_OPTION) {
+		return [@error, :invariant, "FIS opcode ownership drift"]
+	}
+	if not equal(decode.class(w("006500")), decode.K_OPTION) {
+		return [@error, :invariant, "MFPI opcode ownership drift"]
+	}
+	if not equal(decode.class(w("106600")), decode.K_OPTION) {
+		return [@error, :invariant, "MTPD opcode ownership drift"]
+	}
+	if not equal(decode.class(w("104000")), decode.K_MISC) {
+		return [@error, :invariant, "EMT opcode ownership drift"]
+	}
+	if not equal(decode.class(w("104400")), decode.K_MISC) {
+		return [@error, :invariant, "TRAP opcode ownership drift"]
+	}
+	return true
+}
+
+export(:check, :opcode_map)

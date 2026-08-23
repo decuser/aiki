@@ -1,0 +1,187 @@
+let test = import("test")
+let number = import("number")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+let kt = import("./kt11_d")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let pdr_rw_full = () {
+	return oct("077406")
+}
+
+test.run("disabled KT11-D preserves PDP-11/40 high-page projection", () {
+	let d = kt.new(observer_mod.silent())
+	let low = kt.translate(d, oct("157776"), :read, :kernel)
+	test.equal(low[1], oct("157776"))
+	let high = kt.translate(d, oct("160000"), :read, :kernel)
+	test.equal(high[1], oct("760000"))
+	let top = kt.translate(d, oct("177776"), :read, :kernel)
+	test.equal(top[1], oct("777776"))
+})
+
+
+test.run("internal register addresses identify both APR banks and status registers", () {
+	test.equal(kt.internal(sm.KPDR0), true)
+	test.equal(kt.internal(sm.KPAR0 + 14), true)
+	test.equal(kt.internal(sm.UPDR0), true)
+	test.equal(kt.internal(sm.UPAR0 + 14), true)
+	test.equal(kt.internal(sm.SR0), true)
+	test.equal(kt.internal(sm.SR1), true)
+	test.equal(kt.internal(sm.SR2), true)
+	test.equal(kt.internal(oct("777570")), false)
+})
+
+
+test.run("PAR writes retain 12-bit page address field and PDRs retain programmed word", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPAR0, oct("017777"))
+	kt.write_internal(d, sm.KPDR0, pdr_rw_full())
+	test.equal(kt.read_internal(d, sm.KPAR0)[0], oct("007777"))
+	test.equal(kt.read_internal(d, sm.KPDR0)[0], pdr_rw_full())
+})
+
+
+test.run("enabled kernel page relocation constructs 18-bit physical address", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPAR0 + 14, oct("003456"))
+	kt.write_internal(d, sm.KPDR0 + 14, pdr_rw_full())
+	kt.write_internal(d, sm.SR0, 1)
+	let r = kt.translate(d, oct("167456"), :read, :kernel)
+	test.equal(r[1], oct("355256"))
+})
+
+
+test.run("page seven can relocate the virtual I/O page to physical I/O page", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPAR0 + 14, oct("007600"))
+	kt.write_internal(d, sm.KPDR0 + 14, pdr_rw_full())
+	kt.write_internal(d, sm.SR0, 1)
+	let r = kt.translate(d, oct("177560"), :read, :kernel)
+	test.equal(r[1], oct("777560"))
+})
+
+
+test.run("kernel and user mappings select independent PAR PDR sets", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPAR0, oct("000100"))
+	kt.write_internal(d, sm.KPDR0, pdr_rw_full())
+	kt.write_internal(d, sm.UPAR0, oct("001000"))
+	kt.write_internal(d, sm.UPDR0, pdr_rw_full())
+	kt.write_internal(d, sm.SR0, 1)
+	test.equal(kt.translate(d, 0, :read, :kernel)[1], oct("010000"))
+	test.equal(kt.translate(d, 0, :read, :user)[1], oct("100000"))
+})
+
+
+test.run("upward page length violation aborts at vector 250 and freezes SR0 context", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPAR0, 0)
+	# PLF 0, upward, RW => only block zero legal.
+	kt.write_internal(d, sm.KPDR0, oct("000006"))
+	kt.write_internal(d, sm.SR0, 1)
+	let r = kt.translate(d, oct("000100"), :read, :kernel)
+	test.equal(shape(r), :kt11d_abort)
+	test.equal(r[0], sm.SR0_PL)
+	test.equal(r[5], sm.ABORT_VECTOR)
+	let status = kt.status(d)
+	test.equal(status[3], true)
+	test.equal(status[9], 1)
+})
+
+
+test.run("downward page length admits high blocks and rejects lower blocks", () {
+	let d = kt.new(observer_mod.silent())
+	# PLF 0176, ED, RW: blocks 176..177 legal.
+	kt.write_internal(d, sm.KPDR0, oct("077016"))
+	kt.write_internal(d, sm.SR0, 1)
+	test.equal(shape(kt.translate(d, oct("017700"), :read, :kernel)), :kt11d_translation)
+	let bad = kt.translate(d, oct("017500"), :read, :kernel)
+	test.equal(shape(bad), :kt11d_abort)
+	test.equal(bad[0], sm.SR0_PL)
+})
+
+
+test.run("read-only page permits reads and aborts writes without setting W", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPDR0, oct("077402"))
+	kt.write_internal(d, sm.SR0, 1)
+	test.equal(shape(kt.translate(d, 0, :read, :kernel)), :kt11d_translation)
+	let bad = kt.translate(d, 0, :write, :kernel)
+	test.equal(shape(bad), :kt11d_abort)
+	test.equal(bad[0], sm.SR0_RO)
+	test.equal(kt.read_internal(d, sm.KPDR0)[0], oct("077402"))
+})
+
+
+test.run("successful writable access sets PDR W bit", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPDR0, pdr_rw_full())
+	kt.write_internal(d, sm.SR0, 1)
+	kt.translate(d, 0, :write, :kernel)
+	test.equal(kt.read_internal(d, sm.KPDR0)[0], oct("077506"))
+})
+
+
+test.run("nonresident and illegal access keys abort without a memory cycle", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPDR0, oct("077400"))
+	kt.write_internal(d, sm.SR0, 1)
+	test.equal(kt.translate(d, 0, :read, :kernel)[0], sm.SR0_NR)
+	kt.write_internal(d, sm.SR0, 1)
+	kt.write_internal(d, sm.KPDR0, oct("077404"))
+	test.equal(kt.translate(d, 0, :read, :kernel)[0], sm.SR0_NR)
+})
+
+
+test.run("illegal processor modes abort as nonresident", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPDR0, pdr_rw_full())
+	kt.write_internal(d, sm.SR0, 1)
+	let r = kt.translate(d, 0, :read, :illegal)
+	test.equal(shape(r), :kt11d_abort)
+	test.equal(r[0], sm.SR0_NR)
+})
+
+
+test.run("successful instruction fetch updates SR2 and an abort freezes it", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPDR0, pdr_rw_full())
+	kt.write_internal(d, sm.SR0, 1)
+	kt.translate(d, oct("001000"), :fetch, :kernel)
+	test.equal(kt.read_internal(d, sm.SR2)[0], oct("001000"))
+	kt.write_internal(d, sm.KPDR0, 0)
+	kt.translate(d, oct("002000"), :read, :kernel)
+	test.equal(kt.read_internal(d, sm.SR2)[0], oct("001000"))
+	kt.translate(d, oct("003000"), :fetch, :kernel)
+	test.equal(kt.read_internal(d, sm.SR2)[0], oct("001000"))
+})
+
+
+test.run("writing SR0 clears abort freeze and can re-enable monitoring", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPDR0, 0)
+	kt.write_internal(d, sm.SR0, 1)
+	kt.translate(d, 0, :read, :kernel)
+	test.equal(kt.status(d)[3], true)
+	kt.write_internal(d, sm.SR0, 1)
+	test.equal(kt.status(d)[3], false)
+	test.equal(kt.read_internal(d, sm.SR0)[0], 1)
+})
+
+
+test.run("maintenance mode relocates only a marked final destination reference", () {
+	let d = kt.new(observer_mod.silent())
+	kt.write_internal(d, sm.KPAR0, oct("000100"))
+	kt.write_internal(d, sm.KPDR0, pdr_rw_full())
+	kt.write_internal(d, sm.SR0, sm.SR0_MAINT)
+	# Ordinary references bypass KT11-D while enable is clear.
+	let ordinary = kt.translate_reference(d, oct("000200"), :read, :kernel, :ordinary)
+	test.equal(ordinary[1], oct("000200"))
+	# The final destination reference alone is relocated/protected.
+	let destination = kt.translate_reference(d, oct("000200"), :write, :kernel, :destination)
+	test.equal(destination[1], oct("010200"))
+	test.equal(kt.read_internal(d, sm.KPDR0)[0], oct("077506"))
+})

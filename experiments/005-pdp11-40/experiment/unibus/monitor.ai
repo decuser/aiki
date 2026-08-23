@@ -1,0 +1,27 @@
+package "pdp11_40_unibus_monitor_005"
+
+let bus_mod = import("./unibus")
+let inst = import("../observe/instruments")
+
+let render = (bus) {
+	let s = bus_mod.status(bus)
+	let c = s[8]
+	let grant = to_str(s[11])
+	if not equal(s[11], :none) {
+		grant = grant + "/" + to_str(s[12])
+	}
+	let text = "UNIBUS\n\n"
+	text = text + "ADDRESS  17                                           0\n"
+	text = text + inst.oct(s[3], 6) + "    " + inst.lamps(s[3], 18) + "\n"
+	text = text + "DATA         15                                       0\n"
+	text = text + inst.oct(s[4], 6) + "        " + inst.lamps(s[4], 16) + "\n\n"
+	text = text + "CYCLE " + to_str(s[2]) + "   MASTER " + to_str(s[1]) + "   PHASE " + to_str(s[0]) + "\n"
+	text = text + "| " + inst.lamp(s[5]) + " MSYN  " + inst.lamp(s[6]) + " SSYN | "
+	text = text + inst.lamp(s[14]) + " INIT | " + inst.lamp(s[15]) + " AC LO  " + inst.lamp(s[16]) + " DC LO |\n"
+	text = text + "ARBITER " + to_str(s[9]) + "   GRANT " + grant + "   DATIP " + to_str(s[7]) + "\n"
+	text = text + "DATI " + inst.oct(c[0], 6) + "  DATIP " + inst.oct(c[1], 6) + "  DATO " + inst.oct(c[2], 6) + "  DATOB " + inst.oct(c[3], 6) + "\n"
+	text = text + "TIMEOUT " + inst.oct(c[4], 6) + "   ATTACHMENTS " + inst.oct(length(s[17]), 3) + "\n"
+	return text
+}
+
+export(:render)

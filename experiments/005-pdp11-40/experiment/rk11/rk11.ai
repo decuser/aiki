@@ -1,0 +1,488 @@
+package "pdp11_40_rk11_005"
+
+let bytes = import("bytes/ffi")
+let store = import("store")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+let media_mod = import("./media")
+
+let S_STATE = 0
+let S_DRIVES = 1
+let S_EFFECTS = 2
+let S_OBSERVER = 3
+let S_READS = 4
+let S_WRITES = 5
+let S_BYTES_IN = 6
+let S_BYTES_OUT = 7
+let S_WORDS = 8
+
+# drive = [@rk05_drive, media-or-false, current-cylinder, write-lock]
+let _new_drive = () {
+	return [@rk05_drive, false, 0, false]
+}
+
+let new = (observer) {
+	let d = store.new(S_WORDS)
+	store.set(d, S_STATE, sm.new())
+	let drives = []
+	let i = 0
+	while i < 8 {
+		drives = append(drives, _new_drive())
+		i = i + 1
+	}
+	store.set(d, S_DRIVES, drives)
+	store.set(d, S_EFFECTS, [])
+	store.set(d, S_OBSERVER, observer)
+	store.set(d, S_READS, 0)
+	store.set(d, S_WRITES, 0)
+	store.set(d, S_BYTES_IN, 0)
+	store.set(d, S_BYTES_OUT, 0)
+	return d
+}
+
+let _emit = (d, kind, detail) {
+	let obs = store.get(d, S_OBSERVER)
+	if observer_mod.enabled(obs) {
+		observer_mod.emit(obs, [@event, :rk11, kind, detail])
+	}
+	return true
+}
+
+let state = (d) {
+	return store.get(d, S_STATE)
+}
+
+let _set_state = (d, s) {
+	store.set(d, S_STATE, s)
+	return true
+}
+
+let _drives = (d) {
+	return store.get(d, S_DRIVES)
+}
+
+let drive = (d, unit) {
+	return _drives(d)[unit]
+}
+
+let attached = (d, unit) {
+	let unit_low = unit < 0
+	let unit_high = unit >= 8
+	if unit_low or unit_high {
+		return false
+	}
+	return not equal(drive(d, unit)[0], false)
+}
+
+let path = (d, unit) {
+	if not attached(d, unit) {
+		return ""
+	}
+	return media_mod.path(drive(d, unit)[0])
+}
+
+let current_cylinder = (d, unit) {
+	return drive(d, unit)[1]
+}
+
+let write_locked = (d, unit) {
+	return drive(d, unit)[2]
+}
+
+let _replace_drive = (d, unit, next) {
+	let old = _drives(d)
+	let result = []
+	let i = 0
+	while i < length(old) {
+		if equal(i, unit) {
+			result = append(result, next)
+		} else {
+			result = append(result, old[i])
+		}
+		i = i + 1
+	}
+	store.set(d, S_DRIVES, result)
+	return true
+}
+
+let attach_path = (d, unit, file_path) {
+	let unit_low = unit < 0
+	let unit_high = unit >= 8
+	if unit_low or unit_high {
+		return [@error, :rk11, "drive unit must be 0..7"]
+	}
+	let media = media_mod.open(file_path)
+	if is_error(media) {
+		return media
+	}
+	_replace_drive(d, unit, [@rk05_drive, media, 0, false])
+	refresh_ds(d)
+	_emit(d, :attach, [unit, file_path])
+	return true
+}
+
+let _ds_word = (d) {
+	let s = state(d)
+	let unit = sm.selected_unit(s)
+	let value = unit * 8192
+	if attached(d, unit) {
+		value = value + sm.DS_RK05 + sm.DS_SOK + sm.DS_DRY + sm.DS_RWS + sm.sector(s)
+		if write_locked(d, unit) {
+			value = value + sm.DS_WPS
+		}
+	}
+	return value
+}
+
+let refresh_ds = (d) {
+	_set_state(d, sm.with_rkds(state(d), _ds_word(d)))
+	return true
+}
+
+let _delay_ns = (d, f) {
+	let s = state(d)
+	let unit = sm.selected_unit(s)
+	let delta = 0
+	if attached(d, unit) {
+		delta = sm.cylinder(s) - current_cylinder(d, unit)
+		if delta < 0 {
+			delta = 0 - delta
+		}
+	}
+	let seek = delta * 375000
+	let has_seek = delta > 0
+	let short_seek = seek < 10000000
+	if has_seek and short_seek {
+		seek = 10000000
+	}
+	if equal(f, sm.FUNC_WRITE_LOCK) {
+		return 1000
+	}
+	if equal(f, sm.FUNC_SEEK) or equal(f, sm.FUNC_DRIVE_RESET) {
+		if seek < 10000000 {
+			seek = 10000000
+		}
+		return seek
+	}
+	let words = 65536 - sm.rkwc(s)
+	if equal(sm.rkwc(s), 0) {
+		words = 65536
+	}
+	# Average half-rotation plus 11.1 us/word transfer; seek is added only when
+	# the requested cylinder differs from the current head position.
+	return seek + 20000000 + (words * 11100)
+}
+
+let _apply_transition = (d, t) {
+	if is_error(t[1]) {
+		return t[1]
+	}
+	_set_state(d, t[0])
+	store.set(d, S_EFFECTS, t[1])
+	return true
+}
+
+let respond = (d, cycle, address, data) {
+	refresh_ds(d)
+	let odd = address - (truncate(address / 2) * 2)
+	let base = address - odd
+	if equal(cycle, :dati) or equal(cycle, :datip) {
+		let value = sm.read(state(d), base)
+		if is_error(value) {
+			return value
+		}
+		if not equal(odd, 0) {
+			value = truncate(value / 256) * 256
+		}
+		return [@slave_response, value]
+	}
+	if equal(cycle, :dato) or equal(cycle, :datob) {
+		let t = sm.write(state(d), cycle, address, data)
+		if is_error(t[1]) {
+			return t[1]
+		}
+		_set_state(d, t[0])
+		let effect = t[1]
+		let outgoing = []
+		if equal(shape(effect), :start) {
+			outgoing = [@schedule_completion, _delay_ns(d, effect[0])]
+		}
+		store.set(d, S_EFFECTS, outgoing)
+		refresh_ds(d)
+		return [@slave_response, 0]
+	}
+	return [@error, :rk11, "unsupported UNIBUS cycle"]
+}
+
+let init = (d) {
+	_set_state(d, sm.reset(state(d)))
+	store.set(d, S_EFFECTS, [])
+	refresh_ds(d)
+	return true
+}
+
+let take_effects = (d) {
+	let e = store.get(d, S_EFFECTS)
+	store.set(d, S_EFFECTS, [])
+	return e
+}
+
+let _sector_number = (s) {
+	if sm.cylinder(s) >= media_mod.CYLINDERS {
+		return [@disk_error, sm.ER_NXC]
+	}
+	if sm.sector(s) >= media_mod.SECTORS_PER_SURFACE {
+		return [@disk_error, sm.ER_NXS]
+	}
+	return ((sm.cylinder(s) * 2) + sm.surface(s)) * media_mod.SECTORS_PER_SURFACE + sm.sector(s)
+}
+
+let _advance_da = (s) {
+	let unit = sm.selected_unit(s)
+	let cyl = sm.cylinder(s)
+	let surf = sm.surface(s)
+	let sec = sm.sector(s) + 1
+	if sec >= media_mod.SECTORS_PER_SURFACE {
+		sec = 0
+		surf = surf + 1
+		if surf >= 2 {
+			surf = 0
+			cyl = cyl + 1
+		}
+	}
+	return (unit * 8192) + (cyl * 32) + (surf * 16) + sec
+}
+
+let _transfer = (d, dma_read, dma_write) {
+	let s = state(d)
+	let unit = sm.selected_unit(s)
+	if not attached(d, unit) {
+		_set_state(d, sm.fail(s, sm.ER_NXD))
+		return [@error, :rk11, "selected RK05 is not attached"]
+	}
+	let f = sm.last_function(s)
+	if equal(f, sm.FUNC_WRITE) and write_locked(d, unit) {
+		_set_state(d, sm.fail(s, sm.ER_WLO))
+		return [@error, :rk11, "selected RK05 is write locked"]
+	}
+	let words_left = 65536 - sm.rkwc(s)
+	if equal(sm.rkwc(s), 0) {
+		words_left = 65536
+	}
+	let transferred = 0
+	let wc = sm.rkwc(s)
+	let ba = sm.rkba(s)
+	let da = sm.rkda(s)
+	let mex = sm.mex(s)
+	let db = sm.rkdb(s)
+	let stopped_soft = false
+	while (transferred < words_left) and not stopped_soft {
+		s = sm.set_transfer_registers(s, wc, ba, da, db, mex)
+		let secno = _sector_number(s)
+		if equal(shape(secno), :disk_error) {
+			_set_state(d, sm.fail(s, secno[0]))
+			return [@error, :rk11, "invalid disk address"]
+		}
+		let raw = media_mod.read_sector(drive(d, unit)[0], secno)
+		if is_error(raw) {
+			return raw
+		}
+		let buffer = store.new(media_mod.SECTOR_BYTES)
+		let bi = 0
+		while bi < media_mod.SECTOR_BYTES {
+			store.set(buffer, bi, bytes.bytes_get(raw, bi))
+			bi = bi + 1
+		}
+		let sw = 0
+		let sector_soft_error = false
+		let sector_room = sw < media_mod.WORDS_PER_SECTOR
+		let transfer_room = transferred < words_left
+		while sector_room and transfer_room {
+			let offset = sw * 2
+			let physical = (mex * 65536) + ba
+			let disk_value = store.get(buffer, offset) + (store.get(buffer, offset + 1) * 256)
+			if equal(f, sm.FUNC_WRITE) {
+				let value = dma_read(physical)
+				if is_error(value) {
+					_set_state(d, sm.fail(s, sm.ER_NXM))
+					return value
+				}
+				store.set(buffer, offset, value - (truncate(value / 256) * 256))
+				store.set(buffer, offset + 1, truncate(value / 256))
+				db = value
+			} else if equal(f, sm.FUNC_READ) {
+				let written = dma_write(physical, disk_value)
+				if is_error(written) {
+					_set_state(d, sm.fail(s, sm.ER_NXM))
+					return written
+				}
+				db = disk_value
+			} else if equal(f, sm.FUNC_WRITE_CHECK) {
+				let value = dma_read(physical)
+				if is_error(value) {
+					_set_state(d, sm.fail(s, sm.ER_NXM))
+					return value
+				}
+				db = disk_value
+				if not equal(value, disk_value) {
+					s = sm.soft_error(s, sm.ER_WCE, false)
+					sector_soft_error = true
+				}
+			} else if equal(f, sm.FUNC_READ_CHECK) {
+				# The raw image represents logical sector data, not magnetic checksum
+				# fields. Reading it exercises address/sector progression; CSE cannot
+				# arise without a separately represented checksum fault.
+				db = disk_value
+			}
+			let uses_memory = not equal(f, sm.FUNC_READ_CHECK)
+			if uses_memory and not sm.inhibit_bus_address_increment(s) {
+				ba = ba + 2
+				if ba >= 65536 {
+					ba = ba - 65536
+					mex = mex + 1
+					if mex >= 4 {
+						mex = 0
+					}
+				}
+			}
+			wc = wc + 1
+			if wc >= 65536 {
+				wc = 0
+			}
+			transferred = transferred + 1
+			sw = sw + 1
+			sector_room = sw < media_mod.WORDS_PER_SECTOR
+			transfer_room = transferred < words_left
+		}
+		if equal(f, sm.FUNC_WRITE) {
+			let written_sector = media_mod.write_sector(
+				drive(d, unit)[0],
+				secno,
+				bytes.bytes_new(store.snapshot(buffer))
+			)
+			if is_error(written_sector) {
+				return written_sector
+			}
+		}
+		if sw >= media_mod.WORDS_PER_SECTOR {
+			let more = transferred < words_left
+			let at_end = equal(sm.cylinder(s), media_mod.CYLINDERS - 1) and equal(sm.surface(s), 1) and equal(sm.sector(s), media_mod.SECTORS_PER_SURFACE - 1)
+			if more and at_end {
+				_set_state(d, sm.fail(s, sm.ER_OVR))
+				return [@error, :rk11, "transfer attempted to overflow RK05 pack"]
+			}
+			da = _advance_da(s)
+		}
+		if sector_soft_error and sm.stop_on_soft_error(s) {
+			stopped_soft = true
+		}
+	}
+	let final = sm.set_transfer_registers(s, wc, ba, da, db, mex)
+	if stopped_soft {
+		final = sm.soft_error(final, sm.ER_WCE, true)
+	}
+	_set_state(d, final)
+	if equal(f, sm.FUNC_READ) {
+		store.set(d, S_READS, store.get(d, S_READS) + 1)
+		store.set(d, S_BYTES_IN, store.get(d, S_BYTES_IN) + (transferred * 2))
+	}
+	if equal(f, sm.FUNC_WRITE) {
+		store.set(d, S_WRITES, store.get(d, S_WRITES) + 1)
+		store.set(d, S_BYTES_OUT, store.get(d, S_BYTES_OUT) + (transferred * 2))
+	}
+	return true
+}
+
+let complete = (d, dma_read, dma_write) {
+	let s = state(d)
+	if not sm.active(s) {
+		return [@error, :rk11, "no active operation"]
+	}
+	let unit = sm.selected_unit(s)
+	if not attached(d, unit) {
+		_set_state(d, sm.fail(s, sm.ER_NXD))
+		refresh_ds(d)
+		return [@completed, sm.irq(state(d))]
+	}
+	let f = sm.last_function(s)
+	if equal(f, sm.FUNC_SEEK) or equal(f, sm.FUNC_DRIVE_RESET) {
+		let next_cyl = sm.cylinder(s)
+		if equal(f, sm.FUNC_DRIVE_RESET) {
+			next_cyl = 0
+		}
+		if next_cyl >= media_mod.CYLINDERS {
+			_set_state(d, sm.fail(s, sm.ER_NXC))
+			refresh_ds(d)
+			return [@completed, sm.irq(state(d))]
+		}
+		_replace_drive(d, unit, [@rk05_drive, drive(d, unit)[0], next_cyl, write_locked(d, unit)])
+	} else if equal(f, sm.FUNC_WRITE_LOCK) {
+		_replace_drive(d, unit, [@rk05_drive, drive(d, unit)[0], current_cylinder(d, unit), true])
+	} else if equal(f, sm.FUNC_READ) or equal(f, sm.FUNC_WRITE) or equal(f, sm.FUNC_WRITE_CHECK) or equal(f, sm.FUNC_READ_CHECK) {
+		let transferred = _transfer(d, dma_read, dma_write)
+		if is_error(transferred) {
+			refresh_ds(d)
+			# Controller-detected failures are represented in RKER/RKCS and remain
+			# guest-visible hardware state. Only host/media failures without a
+			# controller error escape as Aiki errors.
+			if not equal(sm.rker(state(d)), 0) {
+				return [@completed, sm.irq(state(d))]
+			}
+			return transferred
+		}
+	}
+	_set_state(d, sm.complete(state(d)))
+	refresh_ds(d)
+	_emit(d, :complete, [f, sm.rkwc(state(d)), sm.rkba(state(d)), sm.rkda(state(d))])
+	return [@completed, sm.irq(state(d))]
+}
+
+let interrupt_ack = (d) {
+	_set_state(d, sm.ack(state(d)))
+	return true
+}
+
+let status = (d) {
+	refresh_ds(d)
+	let s = state(d)
+	let paths = []
+	let i = 0
+	while i < 8 {
+		paths = append(paths, path(d, i))
+		i = i + 1
+	}
+	return [
+		@rk11_status,
+		sm.rkds(s),
+		sm.rker(s),
+		sm.rkcs(s),
+		sm.rkwc(s),
+		sm.rkba(s),
+		sm.rkda(s),
+		sm.rkdb(s),
+		sm.active(s),
+		sm.irq(s),
+		store.get(d, S_READS),
+		store.get(d, S_WRITES),
+		store.get(d, S_BYTES_IN),
+		store.get(d, S_BYTES_OUT),
+		paths
+	]
+}
+
+export(
+	:new,
+	:respond,
+	:init,
+	:attach_path,
+	:attached,
+	:path,
+	:state,
+	:write_locked,
+	:current_cylinder,
+	:take_effects,
+	:complete,
+	:interrupt_ack,
+	:status,
+	:refresh_ds
+)

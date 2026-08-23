@@ -1,0 +1,68 @@
+package "pdp11_40_unibus_invariants_005"
+
+let tx = import("./state_machine")
+let fabric = import("./fabric")
+let arb = import("./arbitration")
+
+let transaction = (s) {
+	match tx.phase(s) {
+		:idle {
+			if tx.msyn(s) or tx.ssyn(s) {
+				return [@error, :invariant, "idle UNIBUS transaction must have MSYN and SSYN clear"]
+			}
+		}
+		:waiting_ssyn {
+			if not tx.msyn(s) or tx.ssyn(s) {
+				return [@error, :invariant, "waiting_ssyn requires MSYN asserted and SSYN clear"]
+			}
+		}
+		:slave_acknowledged {
+			if not tx.msyn(s) or not tx.ssyn(s) {
+				return [@error, :invariant, "slave_acknowledged requires MSYN and SSYN asserted"]
+			}
+		}
+		:master_released {
+			if tx.msyn(s) or not tx.ssyn(s) {
+				return [@error, :invariant, "master_released requires MSYN clear and SSYN asserted"]
+			}
+		}
+		_ {
+			return [@error, :invariant, "unknown UNIBUS transaction phase"]
+		}
+	}
+	return true
+}
+
+let fabric_state = (s) {
+	let xs = fabric.attachments(s)
+	let i = 0
+	while i < length(xs) {
+		if (xs[i][1] < 0) or (xs[i][2] > 262143) or (xs[i][2] < xs[i][1]) {
+			return [@error, :invariant, "invalid UNIBUS attachment range"]
+		}
+		let j = i + 1
+		while j < length(xs) {
+			if (xs[i][1] <= xs[j][2]) and (xs[i][2] >= xs[j][1]) {
+				return [@error, :invariant, "UNIBUS attachment ranges overlap"]
+			}
+			j = j + 1
+		}
+		i = i + 1
+	}
+	return true
+}
+
+let arbitration = (s) {
+	if equal(arb.phase(s), :idle) {
+		if not equal(arb.grantee(s), :none) or not equal(arb.level(s), :none) {
+			return [@error, :invariant, "idle UNIBUS arbiter cannot retain a grantee"]
+		}
+	} else {
+		if equal(arb.grantee(s), :none) or equal(arb.level(s), :none) {
+			return [@error, :invariant, "active UNIBUS arbitration requires grantee and level"]
+		}
+	}
+	return true
+}
+
+export(:transaction, :fabric_state, :arbitration)

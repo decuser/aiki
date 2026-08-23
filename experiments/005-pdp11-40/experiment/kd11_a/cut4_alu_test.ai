@@ -1,0 +1,132 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let psw = import("./psw")
+let alu = import("./alu")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let samew = (a, text) {
+	return fixed.same(a, w(text))
+}
+
+let op = (code, p, d, byte) {
+	return alu.single(p, oct(code), d, byte)
+}
+
+test.run("CLR establishes 0100 NZVC", () {
+	let a = op("0050", w("000017"), w("177777"), false)
+	test.equal(samew(a[0], "000000"), true)
+	test.equal(psw.n(a[1]), false)
+	test.equal(psw.z(a[1]), true)
+	test.equal(psw.v(a[1]), false)
+	test.equal(psw.c(a[1]), false)
+})
+
+
+test.run("COM sets C and clears V", () {
+	let a = op("0051", w("000002"), w("177777"), false)
+	test.equal(samew(a[0], "000000"), true)
+	test.equal(psw.z(a[1]), true)
+	test.equal(psw.v(a[1]), false)
+	test.equal(psw.c(a[1]), true)
+})
+
+
+test.run("INC sets V crossing maximum positive", () {
+	let a = op("0052", w("000001"), w("077777"), false)
+	test.equal(samew(a[0], "100000"), true)
+	test.equal(psw.v(a[1]), true)
+	test.equal(psw.c(a[1]), true)
+})
+
+
+test.run("DEC sets V crossing minimum negative", () {
+	let a = op("0053", w("000001"), w("100000"), false)
+	test.equal(samew(a[0], "077777"), true)
+	test.equal(psw.v(a[1]), true)
+	test.equal(psw.c(a[1]), true)
+})
+
+
+test.run("NEG sets C iff result nonzero", () {
+	let a = op("0054", w("000000"), w("000001"), false)
+	test.equal(samew(a[0], "177777"), true)
+	test.equal(psw.c(a[1]), true)
+	a = op("0054", w("000001"), w("000000"), false)
+	test.equal(psw.c(a[1]), false)
+})
+
+
+test.run("ADC propagates carry and overflow", () {
+	let a = op("0055", w("000001"), w("077777"), false)
+	test.equal(samew(a[0], "100000"), true)
+	test.equal(psw.v(a[1]), true)
+	test.equal(psw.c(a[1]), false)
+	a = op("0055", w("000001"), w("177777"), false)
+	test.equal(samew(a[0], "000000"), true)
+	test.equal(psw.c(a[1]), true)
+})
+
+
+test.run("SBC uses DEC carry convention", () {
+	let a = op("0056", w("000001"), w("000000"), false)
+	test.equal(samew(a[0], "177777"), true)
+	test.equal(psw.c(a[1]), false)
+	a = op("0056", w("000001"), w("000001"), false)
+	test.equal(samew(a[0], "000000"), true)
+	test.equal(psw.c(a[1]), true)
+})
+
+
+test.run("ROR and ROL rotate through carry", () {
+	let a = op("0060", w("000001"), w("000002"), false)
+	test.equal(samew(a[0], "100001"), true)
+	test.equal(psw.c(a[1]), false)
+	a = op("0061", w("000001"), w("100000"), false)
+	test.equal(samew(a[0], "000001"), true)
+	test.equal(psw.c(a[1]), true)
+})
+
+
+test.run("ASR preserves sign and ASL exports sign to C", () {
+	let a = op("0062", w("000000"), w("100001"), false)
+	test.equal(samew(a[0], "140000"), true)
+	test.equal(psw.c(a[1]), true)
+	a = op("0063", w("000000"), w("100001"), false)
+	test.equal(samew(a[0], "000002"), true)
+	test.equal(psw.c(a[1]), true)
+	test.equal(psw.v(a[1]), true)
+})
+
+
+test.run("byte forms mask to eight bits", () {
+	let a = op("0052", w("000000"), w("000377"), true)
+	test.equal(samew(a[0], "000000"), true)
+	test.equal(psw.z(a[1]), true)
+})
+
+
+test.run("SXT follows N and leaves V/C untouched", () {
+	let p = w("000013")
+	let a = op("0067", p, w("000000"), false)
+	test.equal(samew(a[0], "177777"), true)
+	test.equal(psw.v(a[1]), true)
+	test.equal(psw.c(a[1]), true)
+})
+
+
+test.run("SWAB sets NZ from low byte and clears VC", () {
+	let a = alu.swab(w("000003"), w("012345"))
+	test.equal(samew(a[0], "162424"), true)
+	test.equal(psw.n(a[1]), false)
+	test.equal(psw.z(a[1]), false)
+	test.equal(psw.v(a[1]), false)
+	test.equal(psw.c(a[1]), false)
+})

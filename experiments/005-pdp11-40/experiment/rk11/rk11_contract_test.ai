@@ -1,0 +1,201 @@
+use("test")
+let file = import("file")
+let bytes = import("bytes/ffi")
+let number = import("number")
+let fixed = import("machine/ffi")
+let machine = import("../machine")
+let processor = import("../kd11_a/processor")
+let sm = import("./state_machine")
+let rk = import("./rk11")
+
+let o = (text) {
+	return number.from_base(text, 8)
+}
+
+let _pack = () {
+	let p = file.temp()
+	file.delete(p)
+	return p
+}
+
+let _seed = (path, values) {
+	let f = file.open(path, :read_write)
+	if is_error(f) {
+		return f
+	}
+	let raw = []
+	let i = 0
+	while i < length(values) {
+		let v = values[i]
+		raw = append(raw, v - (truncate(v / 256) * 256))
+		raw = append(raw, truncate(v / 256))
+		i = i + 1
+	}
+	let r = file.write_at(f, 0, bytes.bytes_new(raw))
+	file.close(f)
+	return r
+}
+
+let _cmd = (m, wc, ba, da, cs) {
+	machine.diagnostic_bus_cycle(m, :dato, sm.RKWC, wc)
+	machine.diagnostic_bus_cycle(m, :dato, sm.RKBA, ba)
+	machine.diagnostic_bus_cycle(m, :dato, sm.RKDA, da)
+	return machine.diagnostic_bus_cycle(m, :dato, sm.RKCS, cs)
+}
+
+run("RK11 WRITE persists data and READ returns it through NPR", () {
+	let m = machine.new_silent()
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	machine.diagnostic_bus_cycle(m, :dato, o("002000"), o("012345"))
+	machine.diagnostic_bus_cycle(m, :dato, o("002002"), o("076543"))
+	_cmd(m, o("177776"), o("002000"), 0, o("000003"))
+	machine.advance_time(m, 30000000)
+	_cmd(m, o("177776"), o("003000"), 0, o("000005"))
+	machine.advance_time(m, 30000000)
+	equal(machine.diagnostic_bus_cycle(m, :dati, o("003000"), 0)[2], o("012345"))
+	equal(machine.diagnostic_bus_cycle(m, :dati, o("003002"), 0)[2], o("076543"))
+	file.delete(p)
+})
+
+
+run("RKCS MEX advances when RKBA crosses 177776", () {
+	let m = machine.new_silent_with_memory_words(65536)
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	_seed(p, [o("012345"), o("076543")])
+	_cmd(m, o("177776"), o("177776"), 0, o("000005"))
+	machine.advance_time(m, 30000000)
+	equal(machine.diagnostic_bus_cycle(m, :dati, o("177776"), 0)[2], o("012345"))
+	equal(machine.diagnostic_bus_cycle(m, :dati, o("200000"), 0)[2], o("076543"))
+	let status = machine.rk11_status(m)
+	equal(status[4], o("000002"))
+	equal(truncate(status[2] / 16) - (truncate(truncate(status[2] / 16) / 4) * 4), 1)
+	file.delete(p)
+})
+
+
+run("RKCS MEX can address beyond installed core and reports NXM", () {
+	let m = machine.new_silent()
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	_seed(p, [o("012345")])
+	_cmd(m, o("177777"), 0, 0, o("000025"))
+	let completed = machine.advance_time(m, 30000000)
+	equal(shape(completed), :advanced)
+	let status = machine.rk11_status(m)
+	is_true((truncate(status[1] / sm.ER_NXM) - (truncate(truncate(status[1] / sm.ER_NXM) / 2) * 2)) > 0)
+	file.delete(p)
+})
+
+
+run("RKCS INH holds RKBA fixed during NPR transfer", () {
+	let m = machine.new_silent()
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	_seed(p, [o("012345"), o("076543")])
+	_cmd(m, o("177776"), o("002000"), 0, o("004005"))
+	machine.advance_time(m, 30000000)
+	equal(machine.diagnostic_bus_cycle(m, :dati, o("002000"), 0)[2], o("076543"))
+	equal(machine.rk11_status(m)[4], o("002000"))
+	file.delete(p)
+})
+
+
+run("IDE completion presents BR5 vector 000220 to KD11-A", () {
+	let m = machine.new_silent()
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	_seed(p, [o("012345")])
+	_cmd(m, o("177777"), o("002000"), 0, o("000105"))
+	machine.advance_time(m, 30000000)
+	let cpu = processor.status(machine.kd11_a_processor(m))
+	equal(cpu[9], 5)
+	equal(fixed.number(cpu[10]), o("000220"))
+	is_false(machine.rk11_status(m)[8])
+	file.delete(p)
+})
+
+
+run("WRITE LOCK blocks subsequent WRITE with WLO", () {
+	let m = machine.new_silent()
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	machine.diagnostic_bus_cycle(m, :dato, sm.RKDA, 0)
+	machine.diagnostic_bus_cycle(m, :dato, sm.RKCS, o("000017"))
+	machine.advance_time(m, 11000000)
+	is_true(rk.write_locked(machine.rk11(m), 0))
+	_cmd(m, o("177777"), o("002000"), 0, o("000003"))
+	let completed = machine.advance_time(m, 30000000)
+	equal(shape(completed), :advanced)
+	let status = machine.rk11_status(m)
+	is_true((truncate(status[1] / sm.ER_WLO) - (truncate(truncate(status[1] / sm.ER_WLO) / 2) * 2)) > 0)
+	file.delete(p)
+})
+
+
+run("missing RK05 completes with NXD hard error", () {
+	let m = machine.new_silent()
+	_cmd(m, o("177777"), o("002000"), 0, o("000005"))
+	let completed = machine.advance_time(m, 30000000)
+	equal(shape(completed), :advanced)
+	let status = machine.rk11_status(m)
+	is_true((truncate(status[1] / sm.ER_NXD) - (truncate(truncate(status[1] / sm.ER_NXD) / 2) * 2)) > 0)
+})
+
+
+run("transfer beyond last RK05 sector sets OVR", () {
+	let m = machine.new_silent()
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	_cmd(m, o("177377"), o("002000"), o("014533"), o("000005"))
+	let completed = machine.advance_time(m, 120000000)
+	equal(shape(completed), :advanced)
+	let status = machine.rk11_status(m)
+	is_true((truncate(status[1] / sm.ER_OVR) - (truncate(truncate(status[1] / sm.ER_OVR) / 2) * 2)) > 0)
+	file.delete(p)
+})
+
+
+run("WRITE CHECK compares memory with disk and sets WCE on mismatch", () {
+	let m = machine.new_silent()
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	_seed(p, [o("012345"), o("076543")])
+	machine.diagnostic_bus_cycle(m, :dato, o("002000"), o("012345"))
+	machine.diagnostic_bus_cycle(m, :dato, o("002002"), o("000001"))
+	_cmd(m, o("177776"), o("002000"), 0, o("000007"))
+	machine.advance_time(m, 30000000)
+	let status = machine.rk11_status(m)
+	is_true((truncate(status[1] / sm.ER_WCE) - (truncate(truncate(status[1] / sm.ER_WCE) / 2) * 2)) > 0)
+	is_true((truncate(status[2] / sm.CS_ERR) - (truncate(truncate(status[2] / sm.CS_ERR) / 2) * 2)) > 0)
+	equal(status[3], 0)
+	file.delete(p)
+})
+
+
+run("READ CHECK consumes disk words without performing NPR memory transfer", () {
+	let m = machine.new_silent()
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	_seed(p, [o("012345"), o("076543")])
+	_cmd(m, o("177776"), o("002000"), 0, o("000013"))
+	machine.advance_time(m, 30000000)
+	let status = machine.rk11_status(m)
+	equal(status[1], 0)
+	equal(status[3], 0)
+	equal(status[4], o("002000"))
+	equal(status[6], o("076543"))
+	file.delete(p)
+})
+
+
+run("FORMAT mode is explicitly unavailable rather than silently acting as normal READ", () {
+	let m = machine.new_silent()
+	let p = _pack()
+	equal(machine.rk11_attach(m, 0, p), true)
+	let result = _cmd(m, o("177777"), o("002000"), 0, o("002005"))
+	is_true(is_error(result))
+	is_false(machine.rk11_status(m)[7])
+	file.delete(p)
+})

@@ -1,0 +1,79 @@
+package "pdp11_40_ky11_d_monitor_005"
+
+let number = import("number")
+let panel_mod = import("./panel")
+
+let _oct = (value, width) {
+	let text = number.to_base(value, 8)
+	while length(text) < width {
+		text = "0" + text
+	}
+	return text
+}
+
+let LAMP_ON = "●"
+let LAMP_OFF = "○"
+
+let _lamp = (value) {
+	if value {
+		return LAMP_ON
+	}
+	return LAMP_OFF
+}
+
+# Presentation-only lamp projection. Values remain ordinary monitor inputs;
+# this never feeds execution state. Grouping follows octal rather than hex:
+# 18-bit addresses are six triplets, while 16-bit words are bit 15 followed
+# by five triplets.
+let _lamps = (value, width) {
+	let bits = number.to_base(value, 2)
+	while length(bits) < width {
+		bits = "0" + bits
+	}
+	let first = width - (truncate(width / 3) * 3)
+	if equal(first, 0) {
+		first = 3
+	}
+	let remaining = first
+	let text = ""
+	let i = 0
+	while i < width {
+		text = text + _lamp(equal(ord(bits[i]), 49))
+		remaining = remaining - 1
+		if (i + 1) < width {
+			if equal(remaining, 0) {
+				text = text + "   "
+				remaining = 3
+			} else {
+				text = text + " "
+			}
+		}
+		i = i + 1
+	}
+	return text
+}
+
+# Read-only projection through the KY11-D public status output.
+let _selected = (actual, expected) {
+	return _lamp(equal(actual, expected))
+}
+
+let render = (panel) {
+	let s = panel_mod.status(panel)
+	let text = "KY11-D  PROGRAMMER'S CONSOLE\n\n"
+	text = text + "ADDRESS  17                                           0\n"
+	text = text + _oct(s[3], 6) + "    " + _lamps(s[3], 18) + "\n\n"
+	text = text + "DATA         15                                       0\n"
+	text = text + _oct(s[4], 6) + "        " + _lamps(s[4], 16) + "\n\n"
+	text = text + "SWITCH       15                                       0\n"
+	text = text + _oct(s[2], 6) + "        " + _lamps(s[2], 16) + "\n\n\n"
+	text = text + "RUN " + _lamp(s[5]) + "  PROC " + _lamp(s[6]) + "  BUS " + _lamp(s[7])
+	text = text + "  CONSOLE " + _lamp(s[8]) + "  USER " + _lamp(s[9]) + "  VIRTUAL " + _lamp(s[10]) + "\n\n"
+	text = text + "| " + _selected(s[0], :off) + " OFF "
+	text = text + _selected(s[0], :power) + " ON "
+	text = text + _selected(s[0], :lock) + " LOCK | "
+	text = text + _selected(s[1], :halt) + " HALT |\n"
+	return text
+}
+
+export(:render)

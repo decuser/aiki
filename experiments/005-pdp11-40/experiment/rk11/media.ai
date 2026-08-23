@@ -1,0 +1,90 @@
+package "pdp11_40_rk05_media_005"
+
+let bytes = import("bytes/ffi")
+let file = import("file")
+
+let SECTOR_BYTES = 512
+let WORDS_PER_SECTOR = 256
+let SECTORS_PER_SURFACE = 12
+let SURFACES = 2
+let CYLINDERS = 203
+let SECTORS = CYLINDERS * SURFACES * SECTORS_PER_SURFACE
+let PACK_BYTES = SECTORS * SECTOR_BYTES
+
+let M_HANDLE = 0
+let M_PATH = 1
+
+let _create_blank = (path) {
+	let f = file.open(path, :write)
+	if is_error(f) {
+		return f
+	}
+	let written = file.write_at(f, PACK_BYTES - 1, bytes.bytes_new([0]))
+	if is_error(written) {
+		file.close(f)
+		return written
+	}
+	return [@rk05_media, f, path]
+}
+
+let open = (path) {
+	if not file.exists(path) {
+		return _create_blank(path)
+	}
+	let n = file.size(path)
+	if is_error(n) {
+		return n
+	}
+	if not equal(n, PACK_BYTES) {
+		return [@error, :rk05, "RK05 pack must be exactly 4872 sectors of 512 bytes"]
+	}
+	let f = file.open(path, :read_write)
+	if is_error(f) {
+		return f
+	}
+	return [@rk05_media, f, path]
+}
+
+let path = (m) {
+	return m[M_PATH]
+}
+
+let read_sector = (m, sector) {
+	let sector_low = sector < 0
+	let sector_high = sector >= SECTORS
+	if sector_low or sector_high {
+		return [@error, :rk05, "sector outside RK05 geometry"]
+	}
+	return file.read_at(m[M_HANDLE], sector * SECTOR_BYTES, SECTOR_BYTES)
+}
+
+let write_sector = (m, sector, data) {
+	let sector_low = sector < 0
+	let sector_high = sector >= SECTORS
+	if sector_low or sector_high {
+		return [@error, :rk05, "sector outside RK05 geometry"]
+	}
+	if not equal(bytes.bytes_length(data), SECTOR_BYTES) {
+		return [@error, :rk05, "sector write must be exactly 512 bytes"]
+	}
+	return file.write_at(m[M_HANDLE], sector * SECTOR_BYTES, data)
+}
+
+let close = (m) {
+	return file.close(m[M_HANDLE])
+}
+
+export(
+	:SECTOR_BYTES,
+	:WORDS_PER_SECTOR,
+	:SECTORS_PER_SURFACE,
+	:SURFACES,
+	:CYLINDERS,
+	:SECTORS,
+	:PACK_BYTES,
+	:open,
+	:path,
+	:read_sector,
+	:write_sector,
+	:close
+)

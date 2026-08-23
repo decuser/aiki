@@ -1,4 +1,4 @@
-.PHONY: build clean dist dist-linux-amd64 dist-windows-amd64 distcheck baseline run test fmt lint treecheck historycheck check bless validate smoke smokegold visual aikitest runsamples enginesmoke enginesmokegold enginecoverage conformance selfhost rigorous fuzz hooks profilesweep install-xed-plugin uninstall-xed-plugin install-vscode-plugin uninstall-vscode-plugin
+.PHONY: build clean dist dist-linux-amd64 dist-windows-amd64 distcheck baseline run test fmt lint treecheck historycheck check bless validate smoke smokegold visual aikitest runsamples enginesmoke enginesmokegold enginecoverage conformance selfhost rigorous fuzz hooks profilesweep intrinsicgate intrinsiccpugate install-xed-plugin uninstall-xed-plugin install-vscode-plugin uninstall-vscode-plugin
 
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS := -ldflags "-X main.Version=$(VERSION)"
@@ -249,6 +249,12 @@ uninstall-xed-plugin:
 PROFILE_DIR ?= profile-out
 
 # Reproducible semantic/substrate profiling sweep. Not part of validation.
+intrinsicgate: build
+	./extra/profiling/state-machine-intrinsic-gate.sh
+
+intrinsiccpugate: build
+	./extra/profiling/kd11-intrinsic-gate.sh
+
 profilesweep: build
 	@extra/profiling/sweep.sh $(PROFILE_DIR)
 

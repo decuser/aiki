@@ -1,0 +1,60 @@
+package "pdp11_40_kd11_a_stack_limit_005"
+
+let fixed = import("machine/ffi")
+let number = import("number")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+# Base PDP-11/40 fixed stack boundary, equivalent to the initialized KJ11-A.
+let RED_END = oct("000340")
+let LIMIT = oct("000400")
+
+let zone = (address) {
+	if fixed.word_lt_number(address, RED_END) {
+		return :red
+	}
+	if fixed.word_lt_number(address, LIMIT) {
+		return :yellow
+	}
+	return :ok
+}
+
+# The 11/40 stack-limit hardware tests R6 references in modes 1, 2, 4, and 6,
+# plus JSR/trap stack operations. Nonaltering DATI references are exempt.
+let reference = (register, mode, access, address) {
+	match register {
+		6 {
+		}
+		_ {
+			return :ok
+		}
+	}
+	match access {
+		:read {
+			return :ok
+		}
+		_ {
+		}
+	}
+	match mode {
+		1 {
+			return zone(address)
+		}
+		2 {
+			return zone(address)
+		}
+		4 {
+			return zone(address)
+		}
+		6 {
+			return zone(address)
+		}
+		_ {
+			return :ok
+		}
+	}
+}
+
+export(:RED_END, :LIMIT, :zone, :reference)

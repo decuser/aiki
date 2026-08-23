@@ -1,0 +1,24 @@
+package "pdp11_40_core_memory_invariants_005"
+
+let sm = import("./state_machine")
+
+let check = (s) {
+	let words = sm.words(s)
+	if (words < 8192) or (words > 126976) or not equal(words - (truncate(words / 8192) * 8192), 0) {
+		return [@error, :invariant, "core memory size is not an admitted 8K-word configuration"]
+	}
+	if equal(sm.phase(s), :idle) and not equal(sm.pause_address(s), :none) {
+		return [@error, :invariant, "idle core memory cannot retain a DATIP pause"]
+	}
+	if equal(sm.phase(s), :paused) {
+		if equal(sm.pause_address(s), :none) {
+			return [@error, :invariant, "paused core memory requires a pause address"]
+		}
+		if not equal(sm.pause_address(s) - (truncate(sm.pause_address(s) / 2) * 2), 0) {
+			return [@error, :invariant, "core-memory DATIP pause is word aligned"]
+		}
+	}
+	return true
+}
+
+export(:check)

@@ -1,0 +1,247 @@
+package "pdp11_40_kd11_a_decode_005"
+
+let fixed = import("machine/ffi")
+let number = import("number")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+# Parsed once at module load; octal constants never enter the instruction hot path.
+let O_177700 = oct("177700")
+let O_005000 = oct("005000")
+let O_005100 = oct("005100")
+let O_005200 = oct("005200")
+let O_005300 = oct("005300")
+let O_005400 = oct("005400")
+let O_005500 = oct("005500")
+let O_005600 = oct("005600")
+let O_005700 = oct("005700")
+let O_006000 = oct("006000")
+let O_006100 = oct("006100")
+let O_006200 = oct("006200")
+let O_006300 = oct("006300")
+let O_006700 = oct("006700")
+let O_105000 = oct("105000")
+let O_105100 = oct("105100")
+let O_105200 = oct("105200")
+let O_105300 = oct("105300")
+let O_105400 = oct("105400")
+let O_105500 = oct("105500")
+let O_105600 = oct("105600")
+let O_105700 = oct("105700")
+let O_106000 = oct("106000")
+let O_106100 = oct("106100")
+let O_106200 = oct("106200")
+let O_106300 = oct("106300")
+let O_106400 = oct("106400")
+let O_177400 = oct("177400")
+let O_000400 = oct("000400")
+let O_001000 = oct("001000")
+let O_001400 = oct("001400")
+let O_002000 = oct("002000")
+let O_002400 = oct("002400")
+let O_003000 = oct("003000")
+let O_003400 = oct("003400")
+let O_100000 = oct("100000")
+let O_100400 = oct("100400")
+let O_101000 = oct("101000")
+let O_101400 = oct("101400")
+let O_102000 = oct("102000")
+let O_102400 = oct("102400")
+let O_103000 = oct("103000")
+let O_103400 = oct("103400")
+let O_000100 = oct("000100")
+let O_177000 = oct("177000")
+let O_004000 = oct("004000")
+let O_177770 = oct("177770")
+let O_000200 = oct("000200")
+let O_077000 = oct("077000")
+let O_074000 = oct("074000")
+let O_000300 = oct("000300")
+let O_006400 = oct("006400")
+let O_000230 = oct("000230")
+let O_000240 = oct("000240")
+let O_070000 = oct("070000")
+let O_075000 = oct("075000")
+let O_075040 = oct("075040")
+let O_006500 = oct("006500")
+let O_006600 = oct("006600")
+let O_106500 = oct("106500")
+let O_106600 = oct("106600")
+let O_000000 = oct("000000")
+let O_000001 = oct("000001")
+let O_000002 = oct("000002")
+let O_000003 = oct("000003")
+let O_000004 = oct("000004")
+let O_000005 = oct("000005")
+let O_000006 = oct("000006")
+let O_104000 = oct("104000")
+
+# Compact execution classes. Mnemonics are observer-side translations, not CPU data.
+let K_RESERVED = 0
+let K_DOUBLE = 1
+let K_SINGLE = 2
+let K_BRANCH = 3
+let K_JMP = 4
+let K_JSR = 5
+let K_RTS = 6
+let K_SOB = 7
+let K_XOR = 8
+let K_SWAB = 9
+let K_MARK = 10
+let K_MISC = 11
+let K_CC = 12
+let K_OPTION = 13
+let K_SPL = 14
+
+let source_spec = (ir) {
+	return fixed.word_field(ir, 6, 6)
+}
+
+let destination_spec = (ir) {
+	return fixed.word_field(ir, 0, 6)
+}
+
+let mode = (spec) {
+	return (spec / 8) |> truncate()
+}
+
+let register = (spec) {
+	return spec - ((spec / 8 |> truncate()) * 8)
+}
+
+let major = (ir) {
+	return fixed.word_field(ir, 12, 4)
+}
+
+let low8 = (ir) {
+	return fixed.word_field(ir, 0, 8)
+}
+
+let class = (ir) {
+	let m = major(ir)
+	if ((m >= 1) and (m <= 6)) or ((m >= 9) and (m <= 14)) {
+		return K_DOUBLE
+	}
+	let base10 = fixed.word_mask(ir, O_177700)
+	let base8 = fixed.word_mask(ir, O_177400)
+	match m {
+		7 {
+			# Major 7 is the arithmetic-option/XOR/SOB region.
+			if fixed.word_ge_number(ir, O_070000) and not fixed.word_ge_number(ir, O_074000) {
+				return K_OPTION
+			}
+			if fixed.word_ge_number(ir, O_075000) and not fixed.word_ge_number(ir, O_075040) {
+				return K_OPTION
+			}
+			let major7 = fixed.word_mask(ir, O_177000)
+			if equal(major7, O_074000) {
+				return K_XOR
+			}
+			if equal(major7, O_077000) {
+				return K_SOB
+			}
+			return K_RESERVED
+		}
+		0 {
+			# Word single-operand instructions occupy two compact ranges.
+			if ((base10 >= O_005000) and (base10 < O_006400)) or ((base10 >= O_006700) and (base10 <= O_006700)) {
+				return K_SINGLE
+			}
+			if (base8 >= O_000400) and (base8 < O_004000) {
+				return K_BRANCH
+			}
+			if equal(fixed.word_mask(ir, O_177700), O_000100) {
+				return K_JMP
+			}
+			if equal(fixed.word_mask(ir, O_177000), O_004000) {
+				return K_JSR
+			}
+			if equal(fixed.word_mask(ir, O_177770), O_000200) {
+				return K_RTS
+			}
+			if equal(base10, O_000300) {
+				return K_SWAB
+			}
+			if equal(base10, O_006400) {
+				return K_MARK
+			}
+			if equal(base10, O_006500) or equal(base10, O_006600) {
+				return K_OPTION
+			}
+			if fixed.word_ge_number(ir, O_000230) and not fixed.word_ge_number(ir, O_000240) {
+				return K_SPL
+			}
+			if fixed.word_ge_number(ir, O_000240) and not fixed.word_ge_number(ir, O_000300) {
+				return K_CC
+			}
+			if fixed.word_eq_number(ir, O_000000) or fixed.word_eq_number(ir, O_000001) or fixed.word_eq_number(ir, O_000002) or fixed.word_eq_number(ir, O_000003) or fixed.word_eq_number(ir, O_000004) or fixed.word_eq_number(ir, O_000005) or fixed.word_eq_number(ir, O_000006) {
+				return K_MISC
+			}
+			return K_RESERVED
+		}
+		8 {
+			if (base8 >= O_100000) and (base8 < O_104000) {
+				return K_BRANCH
+			}
+			if fixed.word_ge_number(ir, O_104000) and not fixed.word_ge_number(ir, O_105000) {
+				return K_MISC
+			}
+			if (base10 >= O_105000) and (base10 < O_106400) {
+				return K_SINGLE
+			}
+			if equal(base10, O_106500) or equal(base10, O_106600) {
+				return K_OPTION
+			}
+			return K_RESERVED
+		}
+		_ {
+			return K_RESERVED
+		}
+	}
+}
+
+let is_byte = (ir) {
+	let m = major(ir)
+	if (m >= 9) and (m <= 13) {
+		return true
+	}
+	if not fixed.word_bit(ir, 15) {
+		return false
+	}
+	match class(ir) {
+		2 {
+			return true
+		}
+		_ {
+			return false
+		}
+	}
+}
+
+export(
+	:K_RESERVED,
+	:K_DOUBLE,
+	:K_SINGLE,
+	:K_BRANCH,
+	:K_JMP,
+	:K_JSR,
+	:K_RTS,
+	:K_SOB,
+	:K_XOR,
+	:K_SWAB,
+	:K_MARK,
+	:K_MISC,
+	:K_CC,
+	:K_OPTION,
+	:K_SPL,
+	:source_spec,
+	:destination_spec,
+	:mode,
+	:register,
+	:major,
+	:low8,
+	:class,
+	:is_byte
+)

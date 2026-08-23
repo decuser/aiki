@@ -1,0 +1,18 @@
+package "pdp11_40_kt11_d_invariants_005"
+
+let sm = import("./state_machine")
+
+let check = (s) {
+	if not equal(shape(s), :kt11d_state) {
+		return [@error, :invariant, "KT11-D state shape"]
+	}
+	if not equal(length(sm.kpars(s)), 8) or not equal(length(sm.kpdrs(s)), 8) {
+		return [@error, :invariant, "KT11-D kernel APR count"]
+	}
+	if not equal(length(sm.upars(s)), 8) or not equal(length(sm.updrs(s)), 8) {
+		return [@error, :invariant, "KT11-D user APR count"]
+	}
+	return true
+}
+
+export(:check)

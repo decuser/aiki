@@ -1,0 +1,109 @@
+package "pdp11_40_kd11_a_control_005"
+
+let store = import("store")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+
+let S_CONTROL = 0
+let S_OBSERVER = 1
+let S_WORDS = 2
+
+let _event = (control, kind, detail) {
+	observer_mod.emit(store.get(control, S_OBSERVER), [@event, :kd11a, kind, detail])
+}
+
+let new = (observer) {
+	let control = store.new(S_WORDS)
+	store.set(control, S_CONTROL, sm.new())
+	store.set(control, S_OBSERVER, observer)
+	return control
+}
+
+let _step = (control, transition_event) {
+	let before = store.get(control, S_CONTROL)
+	let transition = sm.transition(before, transition_event)
+	let after = transition[0]
+	let result = transition[1]
+	store.set(control, S_CONTROL, after)
+	_event(control, :transition, [transition_event, before, after, result])
+	return result
+}
+
+let set_enable_halt = (control, position) {
+	let result = _step(control, [@enable_halt, position])
+	_event(control, :control, [@enable_halt, position])
+	if equal(shape(result), :cpu_request) {
+		_event(control, :console_request, result)
+	}
+	return result
+}
+
+let complete_request = (control, state) {
+	let result = _step(control, [@request_complete, state])
+	if not is_error(result) {
+		_event(control, :request_complete, state)
+	}
+	return result
+}
+
+let observe_execution_state = (control, state) {
+	let before = sm.execution(store.get(control, S_CONTROL))
+	let result = _step(control, [@execution_observed, state])
+	if not is_error(result) {
+		_event(control, :state, [before, state])
+	}
+	return result
+}
+
+let handle_action = (control, action, switch_value) {
+	let result = _step(control, [@action, action, switch_value])
+	if equal(shape(result), :unibus_request) or equal(shape(result), :cpu_request) {
+		_event(control, :console_request, result)
+	}
+	if equal(shape(result), :console_complete) {
+		_event(control, :console_complete, result)
+	}
+	return result
+}
+
+let complete_examine = (control, address, data) {
+	let result = _step(control, [@exam_complete, address, data])
+	_event(control, :console_complete, result)
+	return result
+}
+
+let timeout_examine = (control, address) {
+	let result = _step(control, [@exam_timeout, address])
+	_event(control, :console_complete, result)
+	return result
+}
+
+let complete_deposit = (control, address, data) {
+	let result = _step(control, [@dep_complete, address, data])
+	_event(control, :console_complete, result)
+	return result
+}
+
+let status = (control) {
+	let state = store.get(control, S_CONTROL)
+	return [
+		@kd11a_control_status,
+		sm.execution(state),
+		sm.enable_halt(state),
+		sm.adrsc(state),
+		sm.last_manual(state),
+		sm.pending(state)
+	]
+}
+
+export(
+	:new,
+	:set_enable_halt,
+	:complete_request,
+	:observe_execution_state,
+	:handle_action,
+	:complete_examine,
+	:timeout_examine,
+	:complete_deposit,
+	:status
+)

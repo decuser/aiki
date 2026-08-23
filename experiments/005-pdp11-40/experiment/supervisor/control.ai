@@ -1,0 +1,189 @@
+package "pdp11_40_supervisor_control_005"
+
+let number = import("number")
+let str = import("string")
+let views = import("../observe/views")
+
+let _oct = (value, width) {
+	let text = number.to_base(value, 8)
+	while length(text) < width {
+		text = "0" + text
+	}
+	return text
+}
+
+let _describe = (result) {
+	if is_error(result) and equal(result[0], :dependency) {
+		let dependency = result[1]
+		let request = result[2]
+		if equal(dependency, :kd11_a_unibus_integration) and equal(shape(request), :unibus_request) {
+			if equal(request[0], :dati) {
+				return "EXAM " + _oct(request[1], 6) + " — KD11-A UNIBUS integration unavailable (Cut 4)"
+			}
+			return "DEP " + _oct(request[1], 6) + " <- " + _oct(request[2], 6) + " — KD11-A UNIBUS integration unavailable (Cut 4)"
+		}
+		if equal(dependency, :kd11_a_execution) {
+			return "KD11-A execution unavailable (Cut 4): " + inspect(request)
+		}
+	}
+	if is_error(result) {
+		return inspect(result)
+	}
+	return "ok"
+}
+
+# Execute one KY11-D operator command against the single authoritative machine.
+let console = (machine, machine_mod, line) {
+	let clean = line |> str.trim()
+	if equal(clean, "") {
+		return [@reply, ""]
+	}
+	let parts = clean |> str.split(" ")
+	let cmd = parts[0] |> str.lower()
+	match cmd {
+		"sw" {
+			if not equal(length(parts), 2) {
+				return [@reply, "usage: sw OCTAL"]
+			}
+			let value = number.from_base(parts[1], 8)
+			return [@reply, _describe(machine_mod.set_switch(machine, value))]
+		}
+		"load" {
+			return [@reply, _describe(machine_mod.press(machine, :load_adrs))]
+		}
+		"exam" {
+			return [@reply, _describe(machine_mod.press(machine, :exam))]
+		}
+		"dep" {
+			return [@reply, _describe(machine_mod.press(machine, :dep))]
+		}
+		"start" {
+			return [@reply, _describe(machine_mod.press(machine, :start))]
+		}
+		"cont" {
+			return [@reply, _describe(machine_mod.press(machine, :cont))]
+		}
+		"enable" {
+			return [@reply, _describe(machine_mod.set_enable_halt(machine, :enable))]
+		}
+		"halt" {
+			return [@reply, _describe(machine_mod.set_enable_halt(machine, :halt))]
+		}
+		"power" {
+			return [@reply, _describe(machine_mod.set_power(machine, :power))]
+		}
+		"lock" {
+			return [@reply, _describe(machine_mod.set_power(machine, :lock))]
+		}
+		"off" {
+			return [@reply, _describe(machine_mod.set_power(machine, :off))]
+		}
+		"power-step" {
+			return [@reply, _describe(machine_mod.power_step(machine))]
+		}
+		"status" {
+			return [@reply, views.render(machine, machine_mod, "ky11-d")]
+		}
+		"help" {
+			return [
+				@reply,
+				"KY11-D: sw OCTAL | load | exam | dep | start | cont | enable | halt | power | lock | off | power-step | status"
+			]
+		}
+		_ {
+			return [@reply, "unknown KY11-D command"]
+		}
+	}
+}
+
+let diagnostic_bus = (machine, machine_mod, line) {
+	let clean = line |> str.trim()
+	let parts = clean |> str.split(" ")
+	if empty(parts) {
+		return [@reply, "usage: bus dati|datip ADDR | dato ADDR WORD | datob ADDR BYTE | timeout"]
+	}
+	let op = parts[0] |> str.lower()
+	if equal(op, "timeout") {
+		return [@reply, _describe(machine_mod.diagnostic_bus_timeout(machine))]
+	}
+	if (equal(op, "dati") or equal(op, "datip")) and equal(length(parts), 2) {
+		let address = number.from_base(parts[1], 8)
+		if is_error(address) {
+			return [@reply, inspect(address)]
+		}
+		let cycle = :dati
+		if equal(op, "datip") {
+			cycle = :datip
+		}
+		let result = machine_mod.diagnostic_bus_cycle(machine, cycle, address, 0)
+		if is_error(result) or equal(shape(result), :no_response) {
+			return [@reply, inspect(result)]
+		}
+		return [@reply, op + " " + _oct(address, 6) + " -> " + _oct(result[2], 6)]
+	}
+	if equal(op, "dato") and equal(length(parts), 3) {
+		let address = number.from_base(parts[1], 8)
+		let value = number.from_base(parts[2], 8)
+		if is_error(address) or is_error(value) {
+			return [@reply, "invalid octal address or word"]
+		}
+		let result = machine_mod.diagnostic_bus_cycle(machine, :dato, address, value)
+		if is_error(result) or equal(shape(result), :no_response) {
+			return [@reply, inspect(result)]
+		}
+		return [@reply, "dato " + _oct(address, 6) + " <- " + _oct(value, 6)]
+	}
+	if equal(op, "datob") and equal(length(parts), 3) {
+		let address = number.from_base(parts[1], 8)
+		let byte = number.from_base(parts[2], 8)
+		if is_error(address) or is_error(byte) or (byte < 0) or (byte > 255) {
+			return [@reply, "invalid octal address or byte"]
+		}
+		let odd = not equal(address - truncate(address / 2) * 2, 0)
+		let bus_data = byte
+		if odd {
+			bus_data = byte * 256
+		}
+		let result = machine_mod.diagnostic_bus_cycle(machine, :datob, address, bus_data)
+		if is_error(result) or equal(shape(result), :no_response) {
+			return [@reply, inspect(result)]
+		}
+		return [@reply, "datob " + _oct(address, 6) + " <- " + _oct(byte, 3)]
+	}
+	return [@reply, "usage: bus dati|datip ADDR | dato ADDR WORD | datob ADDR BYTE | timeout"]
+}
+
+let cpu = (machine, machine_mod, line) {
+	let clean = line |> str.trim()
+	let parts = clean |> str.split(" ")
+	if empty(parts) {
+		return [@reply, "usage: cpu status | step | state | run OCTAL_COUNT | halt"]
+	}
+	let op = parts[0] |> str.lower()
+	if equal(op, "status") {
+		return [@reply, views.render(machine, machine_mod, "kd11-a")]
+	}
+	if equal(op, "step") {
+		let result = machine_mod.cpu_step_instruction(machine)
+		return [@reply, inspect(result)]
+	}
+	if equal(op, "state") {
+		let result = machine_mod.cpu_step_state(machine)
+		return [@reply, inspect(result)]
+	}
+	if equal(op, "halt") {
+		let result = machine_mod.cpu_halt(machine)
+		return [@reply, inspect(result)]
+	}
+	if equal(op, "run") and equal(length(parts), 2) {
+		let count = number.from_base(parts[1], 8)
+		if is_error(count) or (count < 0) {
+			return [@reply, "invalid octal instruction count"]
+		}
+		let result = machine_mod.cpu_run(machine, count)
+		return [@reply, inspect(result)]
+	}
+	return [@reply, "usage: cpu status | step | state | run OCTAL_COUNT | halt"]
+}
+
+export(:console, :diagnostic_bus, :cpu)

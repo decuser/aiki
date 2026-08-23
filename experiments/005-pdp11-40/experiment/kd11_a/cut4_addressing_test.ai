@@ -1,0 +1,130 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let regs = import("./registers")
+let addressing = import("./addressing")
+let bus_port = import("./bus_port")
+let machine_mod = import("../machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let samew = (a, text) {
+	return fixed.same(a, w(text))
+}
+
+let setup = () {
+	let m = machine_mod.new_silent()
+	return [m, regs.new()]
+}
+
+test.run("bare KD11-A projects top 8K-byte page to UNIBUS I/O page", () {
+	test.equal(bus_port.physical(w("157776")), oct("157776"))
+	test.equal(bus_port.physical(w("160000")), oct("760000"))
+	test.equal(bus_port.physical(w("177776")), oct("777776"))
+})
+
+
+test.run("mode 0 is register direct without bus", () {
+	let pair = setup()
+	let r = pair[1]
+	regs.set_reg(r, 3, w("012345"))
+	let op = addressing.resolve(r, machine_mod.unibus(pair[0]), oct("03"), false, :read)
+	test.equal(addressing.kind(op), addressing.REGISTER)
+	test.equal(addressing.register(op), 3)
+	test.equal(samew(addressing.value(op), "012345"), true)
+})
+
+
+test.run("mode 1 reads register deferred through UNIBUS", () {
+	let pair = setup()
+	let m = pair[0]
+	let r = pair[1]
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001000"), oct("012345"))
+	regs.set_reg(r, 2, w("001000"))
+	let op = addressing.resolve(r, machine_mod.unibus(m), oct("12"), false, :read)
+	test.equal(samew(addressing.value(op), "012345"), true)
+	test.equal(samew(regs.reg(r, 2), "001000"), true)
+})
+
+
+test.run("mode 2 postincrements after selecting old address", () {
+	let pair = setup()
+	let m = pair[0]
+	let r = pair[1]
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001000"), oct("000777"))
+	regs.set_reg(r, 2, w("001000"))
+	let op = addressing.resolve(r, machine_mod.unibus(m), oct("22"), false, :read)
+	test.equal(samew(addressing.value(op), "000777"), true)
+	test.equal(samew(regs.reg(r, 2), "001002"), true)
+})
+
+
+test.run("byte auto increment is one for R0-R5 but two for SP", () {
+	let pair = setup()
+	let m = pair[0]
+	let r = pair[1]
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001000"), oct("012345"))
+	regs.set_reg(r, 2, w("001000"))
+	addressing.resolve(r, machine_mod.unibus(m), oct("22"), true, :read)
+	test.equal(samew(regs.reg(r, 2), "001001"), true)
+	regs.set_sp(r, w("001000"))
+	addressing.resolve(r, machine_mod.unibus(m), oct("26"), true, :read)
+	test.equal(samew(regs.sp(r), "001002"), true)
+})
+
+
+test.run("mode 4 predecrements before reference", () {
+	let pair = setup()
+	let m = pair[0]
+	let r = pair[1]
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001000"), oct("000123"))
+	regs.set_reg(r, 4, w("001002"))
+	let op = addressing.resolve(r, machine_mod.unibus(m), oct("44"), false, :read)
+	test.equal(samew(regs.reg(r, 4), "001000"), true)
+	test.equal(samew(addressing.value(op), "000123"), true)
+})
+
+
+test.run("mode 3 follows pointer and postincrements by two", () {
+	let pair = setup()
+	let m = pair[0]
+	let r = pair[1]
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001000"), oct("002000"))
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("002000"), oct("077777"))
+	regs.set_reg(r, 1, w("001000"))
+	let op = addressing.resolve(r, machine_mod.unibus(m), oct("31"), false, :read)
+	test.equal(samew(regs.reg(r, 1), "001002"), true)
+	test.equal(samew(addressing.value(op), "077777"), true)
+})
+
+
+test.run("PC autoincrement is immediate mode", () {
+	let pair = setup()
+	let m = pair[0]
+	let r = pair[1]
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001002"), oct("012345"))
+	regs.set_pc(r, w("001002"))
+	let op = addressing.resolve(r, machine_mod.unibus(m), oct("27"), false, :read)
+	test.equal(samew(addressing.value(op), "012345"), true)
+	test.equal(samew(regs.pc(r), "001004"), true)
+})
+
+
+test.run("PC mode 6 uses PC after extension fetch", () {
+	let pair = setup()
+	let m = pair[0]
+	let r = pair[1]
+	# extension +4 at 001002; target therefore 001010 because PC becomes 001004
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001002"), oct("000004"))
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001010"), oct("076543"))
+	regs.set_pc(r, w("001002"))
+	let op = addressing.resolve(r, machine_mod.unibus(m), oct("67"), false, :read)
+	test.equal(samew(addressing.value(op), "076543"), true)
+	test.equal(samew(regs.pc(r), "001004"), true)
+})

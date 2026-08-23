@@ -1,0 +1,192 @@
+package "pdp11_40_kw11_l_state_machine_005"
+
+let number = import("number")
+let bits = import("bits")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let LKS = oct("777546")
+let VECTOR = oct("000100")
+let LEVEL = 6
+let IE = oct("000100")
+let MON = oct("000200")
+
+# state = [frequency_hz, interrupt_enable, monitor, request_pending,
+#          phase_numerator, pulses, interrupts]
+# phase_numerator is elapsed fractional line cycles on a 1e9 denominator:
+# add elapsed_ns * frequency_hz; each 1e9 crossed produces one line pulse.
+let new = (frequency_hz) {
+	if not equal(frequency_hz, 50) and not equal(frequency_hz, 60) {
+		return [@error, :kw11_l, "line frequency must be 50 or 60 Hz"]
+	}
+	return [@kw11_l_state, frequency_hz, false, true, false, 0, 0, 0]
+}
+
+let frequency = (s) {
+	return s[0]
+}
+
+let interrupt_enable = (s) {
+	return s[1]
+}
+
+let monitor = (s) {
+	return s[2]
+}
+
+let request_pending = (s) {
+	return s[3]
+}
+
+let phase_numerator = (s) {
+	return s[4]
+}
+
+let pulses = (s) {
+	return s[5]
+}
+
+let interrupts = (s) {
+	return s[6]
+}
+
+let register_word = (s) {
+	let value = 0
+	if interrupt_enable(s) {
+		value = value + IE
+	}
+	if monitor(s) {
+		value = value + MON
+	}
+	return value
+}
+
+let _state = (s, ie, mon, req, phase, pulse_inc, interrupt_inc) {
+	return [
+		@kw11_l_state,
+		frequency(s),
+		ie,
+		mon,
+		req,
+		phase,
+		pulses(s) + pulse_inc,
+		interrupts(s) + interrupt_inc
+	]
+}
+
+let _err = (s, msg) {
+	return [@transition, s, [@error, :kw11_l, msg], []]
+}
+
+let transition = (s, event) {
+	match event {
+		[@init] {
+			# DEC: INIT clears interrupt enable and sets monitor. With IE clear,
+			# the interrupt request FF is held clear.
+			return [@transition, _state(s, false, true, false, phase_numerator(s), 0, 0), [@kw11_l_init], []]
+		}
+		[@dati] {
+			return [@transition, s, [@slave_response, register_word(s)], []]
+		}
+		[@dato, data] {
+			if data < 0 or data > 65535 or not equal(data, truncate(data)) {
+				return _err(s, "DATO data must be an unsigned 16-bit integer")
+			}
+			let ie = not equal(bits.bit_and(data, IE), 0)
+			let mon = monitor(s)
+			# D07 is not an ordinary writable register bit. The detailed DEC
+			# circuit clears it when DATO presents BUS D07=0; INIT/line pulse set it.
+			if equal(bits.bit_and(data, MON), 0) {
+				mon = false
+			}
+			let req = request_pending(s)
+			if not ie {
+				req = false
+			}
+			return [@transition, _state(s, ie, mon, req, phase_numerator(s), 0, 0), [@slave_response, 0], []]
+		}
+		[@line_pulse] {
+			let req = request_pending(s)
+			let effects = []
+			let interrupt_inc = 0
+			if interrupt_enable(s) {
+				# A second line pulse while the same request is pending does not
+				# manufacture another simultaneous BR request.
+				if not req {
+					req = true
+					effects = [[@interrupt_request, LEVEL, VECTOR]]
+					interrupt_inc = 1
+				}
+			}
+			return [
+				@transition,
+				_state(s, interrupt_enable(s), true, req, phase_numerator(s), 1, interrupt_inc),
+				[@line_pulse],
+				effects
+			]
+		}
+		[@interrupt_ack] {
+			# Processor SSYN clears the interrupt request FF; monitor D07 remains
+			# set until software clears it with DATO.
+			return [
+				@transition,
+				_state(s, interrupt_enable(s), monitor(s), false, phase_numerator(s), 0, 0),
+				[@interrupt_ack],
+				[]
+			]
+		}
+		[@advance, elapsed_ns] {
+			if elapsed_ns < 0 or not equal(elapsed_ns, truncate(elapsed_ns)) {
+				return _err(s, "elapsed time must be a non-negative integer nanosecond count")
+			}
+			let phase = phase_numerator(s) + (elapsed_ns * frequency(s))
+			let next = s
+			let effects = []
+			while phase >= 1000000000 {
+				phase = phase - 1000000000
+				# Reuse the line-pulse relation, then restore the new fractional phase.
+				let pulse = transition(next, [@line_pulse])
+				next = pulse[0]
+				let j = 0
+				while j < length(pulse[2]) {
+					effects = append(effects, pulse[2][j])
+					j = j + 1
+				}
+			}
+			next = [
+				@kw11_l_state,
+				frequency(next),
+				interrupt_enable(next),
+				monitor(next),
+				request_pending(next),
+				phase,
+				pulses(next),
+				interrupts(next)
+			]
+			return [@transition, next, [@advanced, elapsed_ns], effects]
+		}
+		_ {
+			return _err(s, "unknown KW11-L event")
+		}
+	}
+}
+
+export(
+	:LKS,
+	:VECTOR,
+	:LEVEL,
+	:IE,
+	:MON,
+	:new,
+	:frequency,
+	:interrupt_enable,
+	:monitor,
+	:request_pending,
+	:phase_numerator,
+	:pulses,
+	:interrupts,
+	:register_word,
+	:transition
+)

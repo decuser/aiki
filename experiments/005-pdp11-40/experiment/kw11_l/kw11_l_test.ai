@@ -1,0 +1,128 @@
+let test = import("test")
+let number = import("number")
+let fixed = import("machine/ffi")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+let clock_mod = import("./clock")
+let machine_mod = import("../machine")
+let unibus_mod = import("../unibus/unibus")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+test.run("INIT clears IE, sets monitor, and clears request", () {
+	let s = sm.new(60)
+	s = sm.transition(s, [@dato, oct("000100")])[0]
+	s = sm.transition(s, [@line_pulse])[0]
+	test.equal(sm.interrupt_enable(s), true)
+	test.equal(sm.request_pending(s), true)
+	s = sm.transition(s, [@init])[0]
+	test.equal(sm.interrupt_enable(s), false)
+	test.equal(sm.monitor(s), true)
+	test.equal(sm.request_pending(s), false)
+	test.equal(sm.register_word(s), oct("000200"))
+})
+
+
+test.run("DATO loads IE and clears monitor only when BUS D07 is zero", () {
+	let s = sm.new(60)
+	# D07=1 does not manufacture a monitor set; initial INIT state remains set.
+	s = sm.transition(s, [@dato, oct("000300")])[0]
+	test.equal(sm.interrupt_enable(s), true)
+	test.equal(sm.monitor(s), true)
+	# D07=0 clears monitor while preserving IE from D06.
+	s = sm.transition(s, [@dato, oct("000100")])[0]
+	test.equal(sm.interrupt_enable(s), true)
+	test.equal(sm.monitor(s), false)
+	test.equal(sm.register_word(s), oct("000100"))
+})
+
+
+test.run("line pulse sets monitor and requests BR6 vector 100 only when enabled", () {
+	let disabled = sm.transition(sm.new(60), [@line_pulse])
+	test.equal(sm.monitor(disabled[0]), true)
+	test.equal(sm.request_pending(disabled[0]), false)
+	test.equal(length(disabled[2]), 0)
+	let enabled = sm.transition(sm.transition(sm.new(60), [@dato, oct("000100")])[0], [@line_pulse])
+	test.equal(sm.monitor(enabled[0]), true)
+	test.equal(sm.request_pending(enabled[0]), true)
+	test.equal(enabled[2], [[@interrupt_request, 6, oct("000100")]])
+})
+
+
+test.run("interrupt acknowledge clears request but leaves monitor set", () {
+	let s = sm.transition(sm.new(60), [@dato, oct("000100")])[0]
+	s = sm.transition(s, [@line_pulse])[0]
+	s = sm.transition(s, [@interrupt_ack])[0]
+	test.equal(sm.request_pending(s), false)
+	test.equal(sm.monitor(s), true)
+	test.equal(sm.interrupt_enable(s), true)
+})
+
+
+test.run("60 Hz phase accumulator produces exact rational line cadence", () {
+	let s = sm.new(60)
+	let a = sm.transition(s, [@advance, 16666666])
+	test.equal(sm.pulses(a[0]), 0)
+	test.equal(sm.phase_numerator(a[0]), 999999960)
+	let b = sm.transition(a[0], [@advance, 1])
+	test.equal(sm.pulses(b[0]), 1)
+	test.equal(sm.phase_numerator(b[0]), 20)
+})
+
+
+test.run("50 Hz phase accumulator produces one pulse per 20 ms", () {
+	let a = sm.transition(sm.new(50), [@advance, 20000000])
+	test.equal(sm.pulses(a[0]), 1)
+	test.equal(sm.phase_numerator(a[0]), 0)
+})
+
+
+test.run("mutable wrapper admits DEC word cycles and CLRB-compatible low-byte write", () {
+	let c = clock_mod.new(60, observer_mod.silent())
+	test.equal(clock_mod.respond(c, :dati, sm.LKS, 0), [@slave_response, oct("000200")])
+	test.equal(clock_mod.respond(c, :dato, sm.LKS, oct("000100")), [@slave_response, 0])
+	test.equal(clock_mod.respond(c, :dati, sm.LKS, 0), [@slave_response, oct("000100")])
+	test.equal(clock_mod.respond(c, :datob, sm.LKS, 0), [@slave_response, 0])
+	test.equal(clock_mod.respond(c, :dati, sm.LKS, 0), [@slave_response, 0])
+	test.equal(is_error(clock_mod.respond(c, :datob, sm.LKS + 1, 0)), true)
+})
+
+
+test.run("machine attaches LKS on UNIBUS and routes programmed DATI DATO", () {
+	let m = machine_mod.new_silent()
+	let w0 = machine_mod.diagnostic_bus_cycle(m, :dati, sm.LKS, 0)
+	test.equal(w0[2], oct("000200"))
+	machine_mod.diagnostic_bus_cycle(m, :dato, sm.LKS, oct("000100"))
+	let w1 = machine_mod.diagnostic_bus_cycle(m, :dati, sm.LKS, 0)
+	test.equal(w1[2], oct("000100"))
+})
+
+
+test.run("UNIBUS INIT broadcasts into KW11-L", () {
+	let m = machine_mod.new_silent()
+	machine_mod.diagnostic_bus_cycle(m, :dato, sm.LKS, oct("000100"))
+	unibus_mod.set_init(machine_mod.unibus(m), true)
+	let s = clock_mod.status(machine_mod.kw11_l(m))
+	test.equal(s[2], false)
+	test.equal(s[3], true)
+})
+
+
+test.run("machine virtual-time pulse arbitrates BR6 and presents vector 100 to KD11-A", () {
+	let m = machine_mod.new_silent()
+	machine_mod.diagnostic_bus_cycle(m, :dato, sm.LKS, oct("000100"))
+	let advanced = machine_mod.advance_time(m, 16666667)
+	test.equal(shape(advanced), :advanced)
+	let c = clock_mod.status(machine_mod.kw11_l(m))
+	let cpu = machine_mod.cpu_status(m)
+	let bus = unibus_mod.status(machine_mod.unibus(m))
+	test.equal(c[3], true)  # monitor
+	test.equal(c[4], false)  # request acknowledged
+	test.equal(c[6], 1)  # one line pulse
+	test.equal(c[7], 1)  # one interrupt request
+	test.equal(cpu[9], 6)
+	test.equal(fixed.number(cpu[10]), oct("000100"))
+	test.equal(bus[9], :idle)
+})

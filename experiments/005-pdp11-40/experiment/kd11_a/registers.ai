@@ -1,0 +1,104 @@
+package "pdp11_40_kd11_a_registers_005"
+
+let fixed = import("machine/ffi")
+let store = import("store/ffi")
+
+let R0 = 0
+let R1 = 1
+let R2 = 2
+let R3 = 3
+let R4 = 4
+let R5 = 5
+let SP = 6
+let PC = 7
+let PSW = 8
+let IR = 9
+let WORDS = 10
+
+let new = () {
+	return store.new_word(WORDS)
+}
+
+let get = (r, index) {
+	return store.get(r, index)
+}
+
+let set = (r, index, value) {
+	return store.set(r, index, value)
+}
+
+let reg = (r, index) {
+	return get(r, index)
+}
+
+let set_reg = (r, index, value) {
+	return set(r, index, value)
+}
+
+let pc = (r) {
+	return get(r, PC)
+}
+
+let set_pc = (r, value) {
+	return set(r, PC, value)
+}
+
+let sp = (r) {
+	return get(r, SP)
+}
+
+let set_sp = (r, value) {
+	return set(r, SP, value)
+}
+
+let psw = (r) {
+	return get(r, PSW)
+}
+
+let set_psw = (r, value) {
+	return set(r, PSW, value)
+}
+
+let ir = (r) {
+	return get(r, IR)
+}
+
+let set_ir = (r, value) {
+	return set(r, IR, value)
+}
+
+let clear = (r) {
+	let i = 0
+	while i < WORDS {
+		store.set(r, i, fixed.word(0))
+		i = i + 1
+	}
+	return true
+}
+
+export(
+	:R0,
+	:R1,
+	:R2,
+	:R3,
+	:R4,
+	:R5,
+	:SP,
+	:PC,
+	:PSW,
+	:IR,
+	:new,
+	:get,
+	:set,
+	:reg,
+	:set_reg,
+	:pc,
+	:set_pc,
+	:sp,
+	:set_sp,
+	:psw,
+	:set_psw,
+	:ir,
+	:set_ir,
+	:clear
+)

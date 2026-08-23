@@ -1,0 +1,22 @@
+package "pdp11_40_kl11_monitor_005"
+
+let kl = import("./kl11")
+let sm = import("./state_machine")
+let inst = import("../observe/instruments")
+
+let render = (device) {
+	let s = kl.status(device)
+	let text = "KL11  TELETYPE CONTROL\n\n"
+	text = text + "TKS " + inst.oct(sm.TKS, 6) + "   TKB " + inst.oct(sm.TKB, 6) + "   RX VECTOR " + inst.oct(sm.RX_VECTOR, 6) + "   BR4\n"
+	text = text + "TPS " + inst.oct(sm.TPS, 6) + "   TPB " + inst.oct(sm.TPB, 6) + "   TX VECTOR " + inst.oct(sm.TX_VECTOR, 6) + "   BR4\n\n"
+	text = text + "RX  BUSY " + inst.lamp(s[4]) + "   DONE " + inst.lamp(s[5]) + "   IE " + inst.lamp(s[6]) + "   REQUEST " + inst.lamp(s[7]) + "\n"
+	text = text + "    TKS " + inst.oct(s[0], 6) + "   TKB " + inst.byte(s[1]) + "   CHARS " + inst.oct(s[12], 6) + "\n\n"
+	text = text + "TX  READY " + inst.lamp(s[8]) + "   IE " + inst.lamp(s[9]) + "   REQUEST " + inst.lamp(s[10]) + "   MAINT " + inst.lamp(s[11]) + "\n"
+	text = text + "    TPS " + inst.oct(s[2], 6) + "   TPB " + inst.byte(s[3]) + "   CHARS " + inst.oct(s[13], 6) + "\n"
+	if length(s[14]) > 0 {
+		text = text + "\nOUTPUT " + inst.byte(s[14][length(s[14]) - 1]) + "\n"
+	}
+	return text
+}
+
+export(:render)

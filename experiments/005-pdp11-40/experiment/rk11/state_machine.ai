@@ -1,0 +1,509 @@
+package "pdp11_40_rk11_state_machine_005"
+
+let number = import("number")
+let bits = import("bits")
+
+let o = (text) {
+	return number.from_base(text, 8)
+}
+
+let RKDS = o("777400")
+let RKER = o("777402")
+let RKCS = o("777404")
+let RKWC = o("777406")
+let RKBA = o("777410")
+let RKDA = o("777412")
+let RKDB = o("777416")
+let VECTOR = o("000220")
+let LEVEL = 5
+
+let CS_ERR = o("100000")
+let CS_HE = o("040000")
+let CS_SCP = o("020000")
+let CS_INH = o("004000")
+let CS_FMT = o("002000")
+let CS_SSE = o("000400")
+let CS_RDY = o("000200")
+let CS_IDE = o("000100")
+let CS_MEX_MASK = o("000060")
+let CS_FUNC_MASK = o("000016")
+let CS_GO = o("000001")
+
+let DS_RK05 = o("004000")
+let DS_SOK = o("000400")
+let DS_DRY = o("000200")
+let DS_RWS = o("000100")
+let DS_WPS = o("000040")
+
+let ER_DRE = o("100000")
+let ER_OVR = o("040000")
+let ER_WLO = o("020000")
+let ER_SKE = o("010000")
+let ER_PGE = o("004000")
+let ER_NXM = o("002000")
+let ER_DLT = o("001000")
+let ER_TE = o("000400")
+let ER_NXD = o("000200")
+let ER_NXC = o("000100")
+let ER_NXS = o("000040")
+let ER_CSE = o("000002")
+let ER_WCE = o("000001")
+let HARD_ERROR_MASK = o("177740")
+
+let FUNC_RESET = 0
+let FUNC_WRITE = 1
+let FUNC_READ = 2
+let FUNC_WRITE_CHECK = 3
+let FUNC_SEEK = 4
+let FUNC_READ_CHECK = 5
+let FUNC_DRIVE_RESET = 6
+let FUNC_WRITE_LOCK = 7
+
+# [RKDS,RKER,RKCS,RKWC,RKBA,RKDA,RKDB,active,irq,last_func]
+let new = () {
+	return [@rk11_state, 0, 0, CS_RDY, 0, 0, 0, 0, false, false, FUNC_RESET]
+}
+
+let _wrap16 = (v) {
+	let q = truncate(v / 65536)
+	return v - (q * 65536)
+}
+
+let rkds = (s) {
+	return s[0]
+}
+
+let rker = (s) {
+	return s[1]
+}
+
+let rkcs = (s) {
+	return s[2]
+}
+
+let rkwc = (s) {
+	return s[3]
+}
+
+let rkba = (s) {
+	return s[4]
+}
+
+let rkda = (s) {
+	return s[5]
+}
+
+let rkdb = (s) {
+	return s[6]
+}
+
+let active = (s) {
+	return s[7]
+}
+
+let irq = (s) {
+	return s[8]
+}
+
+let last_function = (s) {
+	return s[9]
+}
+
+let function = (s) {
+	return bits.extract(rkcs(s), 1, 3)
+}
+
+let mex = (s) {
+	return bits.extract(rkcs(s), 4, 2)
+}
+
+let ide = (s) {
+	return not equal(bits.bit_and(rkcs(s), CS_IDE), 0)
+}
+
+let inhibit_bus_address_increment = (s) {
+	return not equal(bits.bit_and(rkcs(s), CS_INH), 0)
+}
+
+let format_mode = (s) {
+	return not equal(bits.bit_and(rkcs(s), CS_FMT), 0)
+}
+
+let stop_on_soft_error = (s) {
+	return not equal(bits.bit_and(rkcs(s), CS_SSE), 0)
+}
+
+let selected_unit = (s) {
+	return bits.extract(rkda(s), 13, 3)
+}
+
+let cylinder = (s) {
+	return bits.extract(rkda(s), 5, 8)
+}
+
+let surface = (s) {
+	return bits.extract(rkda(s), 4, 1)
+}
+
+let sector = (s) {
+	return bits.extract(rkda(s), 0, 4)
+}
+
+let with_rkds = (s, value) {
+	return [
+		@rk11_state,
+		_wrap16(value),
+		rker(s),
+		rkcs(s),
+		rkwc(s),
+		rkba(s),
+		rkda(s),
+		rkdb(s),
+		active(s),
+		irq(s),
+		last_function(s)
+	]
+}
+
+let _replace = (s, er, cs, wc, ba, da, db, act, request, last) {
+	return [@rk11_state, rkds(s), er, cs, wc, ba, da, db, act, request, last]
+}
+
+let reset = (s) {
+	return [@rk11_state, rkds(s), 0, CS_RDY, 0, 0, 0, 0, false, false, FUNC_RESET]
+}
+
+let read = (s, address) {
+	if equal(address, RKDS) {
+		return rkds(s)
+	}
+	if equal(address, RKER) {
+		return rker(s)
+	}
+	if equal(address, RKCS) {
+		return rkcs(s)
+	}
+	if equal(address, RKWC) {
+		return rkwc(s)
+	}
+	if equal(address, RKBA) {
+		return rkba(s)
+	}
+	if equal(address, RKDA) {
+		return rkda(s)
+	}
+	if equal(address, RKDB) {
+		return rkdb(s)
+	}
+	return [@error, :rk11, "address outside RK11 register block"]
+}
+
+let _merge_byte = (old, address, byte) {
+	let low = bits.low(byte, 8)
+	let odd = bits.bit_and(address, 1)
+	if equal(odd, 0) {
+		return bits.replace(old, 0, 8, low)
+	}
+	return bits.replace(old, 8, 8, low)
+}
+
+let _hard_error = (value) {
+	return not equal(bits.bit_and(value, HARD_ERROR_MASK), 0)
+}
+
+let _fail_state = (s, error_bit) {
+	let er = bits.bit_or(rker(s), error_bit)
+	let cs = bits.bit_or(rkcs(s), CS_ERR + CS_RDY)
+	if _hard_error(er) {
+		cs = bits.bit_or(cs, CS_HE)
+	}
+	return _replace(s, er, cs, rkwc(s), rkba(s), rkda(s), rkdb(s), false, ide(s), last_function(s))
+}
+
+let write_word = (s, address, value) {
+	let word = _wrap16(value)
+	if equal(address, RKWC) {
+		return [
+			@transition,
+			_replace(
+				s,
+				rker(s),
+				rkcs(s),
+				word,
+				rkba(s),
+				rkda(s),
+				rkdb(s),
+				active(s),
+				irq(s),
+				last_function(s)
+			),
+			[]
+		]
+	}
+	if equal(address, RKBA) {
+		let even = bits.bit_and(word, o("177776"))
+		return [
+			@transition,
+			_replace(
+				s,
+				rker(s),
+				rkcs(s),
+				rkwc(s),
+				even,
+				rkda(s),
+				rkdb(s),
+				active(s),
+				irq(s),
+				last_function(s)
+			),
+			[]
+		]
+	}
+	if equal(address, RKDA) {
+		if active(s) {
+			return [@transition, s, [@error, :rk11, "RKDA may be loaded only while controller READY"]]
+		}
+		return [
+			@transition,
+			_replace(
+				s,
+				rker(s),
+				rkcs(s),
+				rkwc(s),
+				rkba(s),
+				word,
+				rkdb(s),
+				active(s),
+				irq(s),
+				last_function(s)
+			),
+			[]
+		]
+	}
+	if equal(address, RKCS) {
+		let writable_mask = CS_INH + CS_FMT + CS_SSE + CS_IDE + CS_MEX_MASK + CS_FUNC_MASK + CS_GO
+		let no_go_mask = writable_mask - CS_GO
+		let user = bits.bit_and(word, writable_mask)
+		let go = not equal(bits.bit_and(user, CS_GO), 0)
+		let f = bits.extract(user, 1, 3)
+		if not go {
+			let readonly_mask = CS_ERR + CS_HE + CS_SCP + CS_RDY
+			let readonly = bits.bit_and(rkcs(s), readonly_mask)
+			let cs = bits.bit_or(readonly, bits.bit_and(user, no_go_mask))
+			return [
+				@transition,
+				_replace(
+					s,
+					rker(s),
+					cs,
+					rkwc(s),
+					rkba(s),
+					rkda(s),
+					rkdb(s),
+					active(s),
+					irq(s),
+					last_function(s)
+				),
+				[]
+			]
+		}
+		if equal(f, FUNC_RESET) {
+			return [@transition, reset(s), [@control_reset]]
+		}
+		if active(s) {
+			return [
+				@transition,
+				_fail_state(s, ER_DRE),
+				[@error, :rk11, "function initiated while controller busy"]
+			]
+		}
+		let fmt = not equal(bits.bit_and(user, CS_FMT), 0)
+		let data_function = equal(f, FUNC_READ) or equal(f, FUNC_WRITE)
+		if fmt and not data_function {
+			return [
+				@transition,
+				_fail_state(s, ER_PGE),
+				[@error, :rk11, "FORMAT is valid only with READ or WRITE"]
+			]
+		}
+		if fmt {
+			return [
+				@transition,
+				s,
+				[
+					@error,
+					:rk11_unmodeled,
+					"RK11 FORMAT header operations are not admitted by the raw RK05 image model"
+				]
+			]
+		}
+		let hard_errors = bits.bit_and(rker(s), HARD_ERROR_MASK)
+		if not equal(hard_errors, 0) {
+			return [
+				@transition,
+				_fail_state(s, ER_DRE),
+				[@error, :rk11, "controller hard error requires reset"]
+			]
+		}
+		# New functions clear the two soft errors (CSE/WCE) and Search Complete.
+		let cs = bits.bit_and(user, no_go_mask)
+		let next = _replace(s, 0, cs, rkwc(s), rkba(s), rkda(s), rkdb(s), true, false, f)
+		return [@transition, next, [@start, f]]
+	}
+	return [@transition, s, [@error, :rk11, "register is read-only"]]
+}
+
+let write = (s, cycle, address, value) {
+	let odd = bits.bit_and(address, 1)
+	let base = address - odd
+	if equal(cycle, :datob) {
+		let current = read(s, base)
+		if is_error(current) {
+			return [@transition, s, current]
+		}
+		return write_word(s, base, _merge_byte(current, address, value))
+	}
+	return write_word(s, base, value)
+}
+
+let set_transfer_registers = (s, wc, ba, da, db, mex_value) {
+	let cs = bits.replace(rkcs(s), 4, 2, bits.low(mex_value, 2))
+	return _replace(
+		s,
+		rker(s),
+		cs,
+		_wrap16(wc),
+		_wrap16(ba),
+		_wrap16(da),
+		_wrap16(db),
+		active(s),
+		irq(s),
+		last_function(s)
+	)
+}
+
+let complete = (s) {
+	let cs = bits.bit_or(rkcs(s), CS_RDY)
+	let request = ide(s)
+	return _replace(
+		s,
+		rker(s),
+		cs,
+		rkwc(s),
+		rkba(s),
+		rkda(s),
+		rkdb(s),
+		false,
+		request,
+		last_function(s)
+	)
+}
+
+let fail = (s, error_bit) {
+	return _fail_state(s, error_bit)
+}
+
+let soft_error = (s, error_bit, stop) {
+	let er = bits.bit_or(rker(s), error_bit)
+	let cs = bits.bit_or(rkcs(s), CS_ERR)
+	let act = active(s)
+	let request = irq(s)
+	if stop {
+		cs = bits.bit_or(cs, CS_RDY)
+		act = false
+		request = ide(s)
+	}
+	return _replace(s, er, cs, rkwc(s), rkba(s), rkda(s), rkdb(s), act, request, last_function(s))
+}
+
+let ack = (s) {
+	return _replace(
+		s,
+		rker(s),
+		rkcs(s),
+		rkwc(s),
+		rkba(s),
+		rkda(s),
+		rkdb(s),
+		active(s),
+		false,
+		last_function(s)
+	)
+}
+
+export(
+	:RKDS,
+	:RKER,
+	:RKCS,
+	:RKWC,
+	:RKBA,
+	:RKDA,
+	:RKDB,
+	:VECTOR,
+	:LEVEL,
+	:CS_ERR,
+	:CS_HE,
+	:CS_SCP,
+	:CS_INH,
+	:CS_FMT,
+	:CS_SSE,
+	:CS_RDY,
+	:CS_IDE,
+	:CS_GO,
+	:DS_RK05,
+	:DS_SOK,
+	:DS_DRY,
+	:DS_RWS,
+	:DS_WPS,
+	:ER_DRE,
+	:ER_OVR,
+	:ER_WLO,
+	:ER_SKE,
+	:ER_PGE,
+	:ER_NXM,
+	:ER_DLT,
+	:ER_TE,
+	:ER_NXD,
+	:ER_NXC,
+	:ER_NXS,
+	:ER_CSE,
+	:ER_WCE,
+	:FUNC_RESET,
+	:FUNC_WRITE,
+	:FUNC_READ,
+	:FUNC_WRITE_CHECK,
+	:FUNC_SEEK,
+	:FUNC_READ_CHECK,
+	:FUNC_DRIVE_RESET,
+	:FUNC_WRITE_LOCK,
+	:new,
+	:reset,
+	:read,
+	:write,
+	:with_rkds,
+	:set_transfer_registers,
+	:complete,
+	:fail,
+	:soft_error,
+	:ack,
+	:rkds,
+	:rker,
+	:rkcs,
+	:rkwc,
+	:rkba,
+	:rkda,
+	:rkdb,
+	:active,
+	:irq,
+	:function,
+	:mex,
+	:ide,
+	:inhibit_bus_address_increment,
+	:format_mode,
+	:stop_on_soft_error,
+	:selected_unit,
+	:cylinder,
+	:surface,
+	:sector,
+	:last_function
+)

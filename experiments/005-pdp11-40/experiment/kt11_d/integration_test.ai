@@ -1,0 +1,74 @@
+let test = import("test")
+let number = import("number")
+let machine = import("../machine")
+let fixed = import("machine/ffi")
+let processor = import("../kd11_a/processor")
+let regs = import("../kd11_a/registers")
+let kt = import("./kt11_d")
+let sm = import("./state_machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let deposit = (m, address, value) {
+	return machine.diagnostic_bus_cycle(m, :dato, address, value)
+}
+
+let program_enable_identity = (m) {
+	# MOV #000000,@#172340   ; KPAR0
+	deposit(m, oct("001000"), oct("012737"))
+	deposit(m, oct("001002"), oct("000000"))
+	deposit(m, oct("001004"), oct("172340"))
+	# MOV #077406,@#172300   ; KPDR0 full RW
+	deposit(m, oct("001006"), oct("012737"))
+	deposit(m, oct("001010"), oct("077406"))
+	deposit(m, oct("001012"), oct("172300"))
+	# MOV #000001,@#177572   ; enable KT11-D
+	deposit(m, oct("001014"), oct("012737"))
+	deposit(m, oct("001016"), oct("000001"))
+	deposit(m, oct("001020"), oct("177572"))
+	# INC R0; HALT -- fetched after management becomes active.
+	deposit(m, oct("001022"), oct("005200"))
+	deposit(m, oct("001024"), oct("000000"))
+	return true
+}
+
+test.run("guest programs KT11-D internal registers and continues under mapping", () {
+	let m = machine.new_silent()
+	program_enable_identity(m)
+	processor.start(machine.kd11_a_processor(m), fixed.word(oct("001000")))
+	let ran = machine.cpu_run(m, 16)
+	test.equal(shape(ran), :cpu_run)
+	test.equal(processor.mode(machine.kd11_a_processor(m)), :halted)
+	let status = kt.status(machine.kt11_d(m))
+	test.equal(status[2], true)
+	test.equal(kt.read_internal(machine.kt11_d(m), sm.KPAR0)[0], 0)
+	test.equal(kt.read_internal(machine.kt11_d(m), sm.KPDR0)[0] >= oct("077406"), true)
+	let r = processor.registers(machine.kd11_a_processor(m))
+	test.equal(fixed.number(regs.reg(r, 0)), 1)
+})
+
+
+test.run("maintenance mode relocates guest final destination but not fetch or source", () {
+	let m = machine.new_silent()
+	# MOV #012345,(R0); HALT. Instruction fetch and immediate source remain
+	# unmanaged; only the final destination write is translated.
+	deposit(m, oct("001000"), oct("012710"))
+	deposit(m, oct("001002"), oct("012345"))
+	deposit(m, oct("001004"), oct("000000"))
+	let mmu = machine.kt11_d(m)
+	kt.write_internal(mmu, sm.KPAR0, oct("000100"))
+	kt.write_internal(mmu, sm.KPDR0, oct("077406"))
+	kt.write_internal(mmu, sm.SR0, sm.SR0_MAINT)
+	let r = processor.registers(machine.kd11_a_processor(m))
+	regs.set_reg(r, 0, fixed.word(oct("000200")))
+	processor.start(machine.kd11_a_processor(m), fixed.word(oct("001000")))
+	let ran = machine.cpu_run(m, 8)
+	test.equal(shape(ran), :cpu_run)
+	test.equal(processor.mode(machine.kd11_a_processor(m)), :halted)
+	let relocated = machine.diagnostic_bus_cycle(m, :dati, oct("010200"), 0)
+	let original = machine.diagnostic_bus_cycle(m, :dati, oct("000200"), 0)
+	test.equal(relocated[2], oct("012345"))
+	test.equal(original[2], 0)
+})

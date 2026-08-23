@@ -1,0 +1,55 @@
+# Cut-9 materialization witness: a PDP-11 polling echo through the real KL11
+# register surface. Peripheral latency is advanced as guest virtual time; the
+# guest itself performs TSTB/MOVB/TSTB/MOVB through UNIBUS.
+let fixed = import("machine/ffi")
+let number = import("number")
+let machine = import("../machine")
+let processor = import("../kd11_a/processor")
+let kl = import("./kl11")
+let sm = import("./state_machine")
+let inst = import("../observe/instruments")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let m = machine.new_silent()
+let deposit = (address, word) {
+	return machine.diagnostic_bus_cycle(m, :dato, oct(address), oct(word))
+}
+
+deposit("001000", "105737")
+deposit("001002", "177560")
+deposit("001004", "100375")
+deposit("001006", "113700")
+deposit("001010", "177562")
+deposit("001012", "105737")
+deposit("001014", "177564")
+deposit("001016", "100375")
+deposit("001020", "110037")
+deposit("001022", "177566")
+deposit("001024", "000765")
+
+processor.start(machine.kd11_a_processor(m), fixed.word(oct("001000")))
+println("inject 101")
+machine.kl11_receive(m, oct("101"))
+machine.advance_time(m, sm.RX_DELAY_NS)
+println("RX DONE   TKB " + inst.byte(kl.status(machine.kl11(m))[1]))
+
+let i = 0
+while kl.status(machine.kl11(m))[8] {
+	if i >= 12 {
+		return [@error, :kl11_demo, "guest did not load TPB"]
+	}
+	machine.cpu_step_instruction(m)
+	i = i + 1
+}
+
+println("TPB LOAD  TPB " + inst.byte(kl.status(machine.kl11(m))[3]))
+machine.advance_time(m, sm.TX_DELAY_NS)
+let output = machine.kl11_output(m)
+if empty(output) {
+	println("OUTPUT    (empty)")
+} else {
+	println("OUTPUT    " + inst.byte(output[length(output) - 1]))
+}

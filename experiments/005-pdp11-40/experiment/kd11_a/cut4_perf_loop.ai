@@ -1,0 +1,37 @@
+let fixed = import("machine/ffi")
+let number = import("number")
+let observer = import("../observe/observer")
+let processor = import("./processor")
+let regs = import("./registers")
+let machine_mod = import("../machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let machine = machine_mod.new_silent()
+let cpu = processor.new(observer.silent())
+let r = processor.registers(cpu)
+
+let dep = (address, value) {
+	machine_mod.diagnostic_bus_cycle(machine, :dato, oct(address), oct(value))
+}
+
+# 000400 iterations: MOV #400,R0; INC R1; SOB R0,.-2; HALT.
+dep("001000", "012700")
+dep("001002", "000400")
+dep("001004", "005201")
+dep("001006", "077002")
+dep("001010", "000000")
+regs.set_reg(r, 1, w("000000"))
+processor.start(cpu, w("001000"))
+let result = processor.run(cpu, machine_mod.unibus(machine), 2000)
+println("CUT4 PERF iterations=000400 guest_instructions=" + to_str(processor.instructions(cpu)))
+println("R1=" + number.to_base(fixed.number(regs.reg(r, 1)), 8) + " PC=" + number.to_base(fixed.number(regs.pc(r)), 8) + " mode=" + to_str(processor.mode(cpu)))
+if not fixed.same(regs.reg(r, 1), w("000400")) {
+	println("FAIL")
+}

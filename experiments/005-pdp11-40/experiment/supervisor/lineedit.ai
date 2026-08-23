@@ -1,0 +1,188 @@
+package "pdp11_40_supervisor_lineedit_005"
+
+let file = import("file")
+let io = import("io")
+let str = import("string")
+let system = import("system")
+
+let _state_home = () {
+	let xdg = system.env("XDG_STATE_HOME")
+	if not is_error(xdg) {
+		return xdg
+	}
+	let home = system.env("HOME")
+	if is_error(home) {
+		return "."
+	}
+	return home + "/.local/state"
+}
+
+let history_path = () {
+	let dir = _state_home() + "/aiki"
+	file.mkdir_all(dir)
+	return dir + "/aiki-pdp-history"
+}
+
+let load_history = () {
+	let path = history_path()
+	if not file.exists(path) {
+		return []
+	}
+	let handle = file.open(path, :read)
+	if is_error(handle) {
+		return []
+	}
+	let items = []
+	let alive = true
+	while alive {
+		let line = file.read_line(handle)
+		if equal(shape(line), :end) {
+			alive = false
+		} else {
+			if is_error(line) {
+				alive = false
+			} else if not equal(line, "") {
+				items = append(items, line)
+			}
+		}
+	}
+	file.close(handle)
+	return items
+}
+
+let remember = (history, line) {
+	let clean = line |> str.trim()
+	if equal(clean, "") {
+		return history
+	}
+	let next = history
+	if empty(history) or not equal(history[length(history) - 1], clean) {
+		next = append(history, clean)
+		let handle = file.open(history_path(), :append)
+		if not is_error(handle) {
+			file.write_text(handle, clean + "\n")
+			file.close(handle)
+		}
+	}
+	return next
+}
+
+let _redraw = (prompt, line, cursor) {
+	io.write(:stdout, "\r" + to_str(chr(27)) + "[2K" + prompt + line)
+	let back = length(line) - cursor
+	if back > 0 {
+		io.write(:stdout, to_str(chr(27)) + "[" + to_str(back) + "D")
+	}
+	return true
+}
+
+let _replace_line = (prompt, line) {
+	_redraw(prompt, line, length(line))
+	return line
+}
+
+# Read one editable command from the key-event channel. Returns
+# [@line, text] or [@host, :break|:status|:quit].
+let read_line = (keys, prompt, history) {
+	let line = ""
+	let cursor = 0
+	let hist_index = length(history)
+	io.write(:stdout, prompt)
+	while true {
+		let event = recv(keys)
+		match event {
+			[@input_error, msg] {
+				return [@error, :input, msg]
+			}
+			[@input_end] {
+				io.write(:stdout, "\n")
+				return [@host, :quit]
+			}
+			[@key, code] {
+				if equal(code, 3) {
+					io.write(:stdout, "^C\n")
+					return [@host, :break]
+				}
+				if equal(code, 20) {
+					io.write(:stdout, "^T\n")
+					return [@host, :status]
+				}
+				if equal(code, 4) {
+					io.write(:stdout, "^D\n")
+					return [@host, :quit]
+				}
+				if equal(code, 10) or equal(code, 13) {
+					io.write(:stdout, "\n")
+					return [@line, line]
+				}
+				if equal(code, 1) {
+					cursor = 0
+					_redraw(prompt, line, cursor)
+				} else if equal(code, 5) {
+					cursor = length(line)
+					_redraw(prompt, line, cursor)
+				} else if equal(code, 21) {
+					line = ""
+					cursor = 0
+					_redraw(prompt, line, cursor)
+				} else if equal(code, 11) {
+					line = str.substring(line, 0, cursor)
+					_redraw(prompt, line, cursor)
+				} else if equal(code, 8) or equal(code, 127) {
+					if cursor > 0 {
+						line = str.substring(line, 0, cursor - 1) + str.substring(line, cursor, length(line))
+						cursor = cursor - 1
+						_redraw(prompt, line, cursor)
+					}
+				} else if equal(code, 27) {
+					let e1 = recv(keys)
+					let e2 = recv(keys)
+					if equal(shape(e1), :key) and equal(shape(e2), :key) and equal(e1[0], 91) {
+						let key = e2[0]
+						let has_history = length(history) > 0
+						if equal(key, 65) and has_history {
+							if hist_index > 0 {
+								hist_index = hist_index - 1
+							}
+							line = history[hist_index]
+							cursor = length(line)
+							_redraw(prompt, line, cursor)
+						} else if equal(key, 66) and has_history {
+							let last_history = length(history) - 1
+							if hist_index < last_history {
+								hist_index = hist_index + 1
+								line = history[hist_index]
+							} else {
+								hist_index = length(history)
+								line = ""
+							}
+							cursor = length(line)
+							_redraw(prompt, line, cursor)
+						} else if equal(key, 67) {
+							if cursor < length(line) {
+								cursor = cursor + 1
+								_redraw(prompt, line, cursor)
+							}
+						} else if equal(key, 68) {
+							if cursor > 0 {
+								cursor = cursor - 1
+								_redraw(prompt, line, cursor)
+							}
+						}
+					}
+				} else {
+					let printable_low = code >= 32
+					let printable_high = code < 127
+					if printable_low and printable_high {
+						let ch = to_str(chr(code))
+						line = str.substring(line, 0, cursor) + ch + str.substring(line, cursor, length(line))
+						cursor = cursor + 1
+						_redraw(prompt, line, cursor)
+					}
+				}
+			}
+		}
+	}
+}
+
+export(:history_path, :load_history, :remember, :read_line)

@@ -1,0 +1,30 @@
+let test = import("test")
+let number = import("number")
+let machine = import("../machine")
+let demo = import("./demo")
+let sm = import("./state_machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+test.run("KT11-D mapping demo programs page 7 and reaches KL11 through virtual I/O", () {
+	let m = machine.new_silent()
+	let r = demo.run_map(m, machine)
+	test.equal(shape(r), :kt11d_map_demo)
+	test.equal(r[0][2], true)
+	test.equal(r[0][10][7], oct("007600"))
+	test.equal(r[0][11][7], oct("077506"))
+	test.equal(r[1][14], [65])
+})
+
+
+test.run("KT11-D fault demo freezes nonresident evidence and vectors through 000250", () {
+	let m = machine.new_silent()
+	let r = demo.run_fault(m, machine)
+	test.equal(shape(r), :kt11d_fault_demo)
+	test.equal(r[0][3], true)
+	test.equal((r[0][0] >= sm.SR0_NR), true)
+	test.equal(r[0][1], oct("001022"))
+	test.equal(r[1], oct("001102"))
+})
