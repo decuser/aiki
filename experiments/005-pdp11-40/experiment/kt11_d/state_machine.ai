@@ -1,0 +1,645 @@
+package "pdp11_40_kt11_d_state_machine_005"
+
+let number = import("number")
+let bits = import("bits")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+# 18-bit processor-internal register addresses from EK-KT11D-OP-001 table 3-1.
+let KPDR0 = oct("772300")
+let KPAR0 = oct("772340")
+let SR0 = oct("777572")
+let SR1 = oct("777574")
+let SR2 = oct("777576")
+let UPDR0 = oct("777600")
+let UPAR0 = oct("777640")
+let ABORT_VECTOR = oct("000250")
+
+let SR0_NR = oct("100000")
+let SR0_PL = oct("040000")
+let SR0_RO = oct("020000")
+let SR0_ABORT = oct("160000")
+let SR0_MAINT = oct("000400")
+let SR0_ENABLE = oct("000001")
+let PDR_PLF_MASK = oct("077400")
+let PDR_W = oct("000100")
+let PDR_ED = oct("000010")
+let PDR_ACF_MASK = oct("000006")
+let PAR_MASK = oct("007777")
+
+# state = kernel PARs, kernel PDRs, user PARs, user PDRs, SR0, SR2,
+#         frozen, last VA, last PA, last access, last mode, translations, aborts, kernel SP, user SP
+let new = () {
+	return [
+		@kt11d_state,
+		[0, 0, 0, 0, 0, 0, 0, 0],
+		[0, 0, 0, 0, 0, 0, 0, 0],
+		[0, 0, 0, 0, 0, 0, 0, 0],
+		[0, 0, 0, 0, 0, 0, 0, 0],
+		0,
+		0,
+		false,
+		0,
+		0,
+		:none,
+		:kernel,
+		0,
+		0,
+		0,
+		0
+	]
+}
+
+let kpars = (s) {
+	return s[0]
+}
+
+let kpdrs = (s) {
+	return s[1]
+}
+
+let upars = (s) {
+	return s[2]
+}
+
+let updrs = (s) {
+	return s[3]
+}
+
+let sr0 = (s) {
+	return s[4]
+}
+
+let sr2 = (s) {
+	return s[5]
+}
+
+let frozen = (s) {
+	return s[6]
+}
+
+let last_va = (s) {
+	return s[7]
+}
+
+let last_pa = (s) {
+	return s[8]
+}
+
+let last_access = (s) {
+	return s[9]
+}
+
+let last_mode = (s) {
+	return s[10]
+}
+
+let translations = (s) {
+	return s[11]
+}
+
+let aborts = (s) {
+	return s[12]
+}
+
+let ksp = (s) {
+	return s[13]
+}
+
+let usp = (s) {
+	return s[14]
+}
+
+let enabled = (s) {
+	return not equal(bits.bit_and(sr0(s), SR0_ENABLE), 0)
+}
+
+let maintenance = (s) {
+	return not equal(bits.bit_and(sr0(s), SR0_MAINT), 0)
+}
+
+let _state = (
+	s,
+	kp,
+	kd,
+	up,
+	ud,
+	r0,
+	r2,
+	fr,
+	va,
+	pa,
+	access,
+	mode,
+	count,
+	acount,
+	kernel_sp,
+	user_sp
+) {
+	return [
+		@kt11d_state,
+		kp,
+		kd,
+		up,
+		ud,
+		r0,
+		r2,
+		fr,
+		va,
+		pa,
+		access,
+		mode,
+		count,
+		acount,
+		kernel_sp,
+		user_sp
+	]
+}
+
+let _replace = (values, index, value) {
+	let out = []
+	let i = 0
+	while i < length(values) {
+		if equal(i, index) {
+			out = append(out, value)
+		} else {
+			out = append(out, values[i])
+		}
+		i = i + 1
+	}
+	return out
+}
+
+let _index = (address, base) {
+	return truncate((address - base) / 2)
+}
+
+let _in_block = (address, base) {
+	return (address >= base) and (address <= (base + 14)) and equal((address - base) - (truncate((address - base) / 2) * 2), 0)
+}
+
+let internal = (address) {
+	return _in_block(address, KPDR0) or _in_block(address, KPAR0) or _in_block(address, UPDR0) or _in_block(address, UPAR0) or equal(address, SR0) or equal(address, SR1) or equal(address, SR2)
+}
+
+let _read_reg = (s, address) {
+	if _in_block(address, KPDR0) {
+		return kpdrs(s)[_index(address, KPDR0)]
+	}
+	if _in_block(address, KPAR0) {
+		return kpars(s)[_index(address, KPAR0)]
+	}
+	if _in_block(address, UPDR0) {
+		return updrs(s)[_index(address, UPDR0)]
+	}
+	if _in_block(address, UPAR0) {
+		return upars(s)[_index(address, UPAR0)]
+	}
+	if equal(address, SR0) {
+		return sr0(s)
+	}
+	if equal(address, SR1) {
+		return 0
+	}
+	if equal(address, SR2) {
+		return sr2(s)
+	}
+	return [@error, :kt11d, "address outside KT11-D internal register set"]
+}
+
+let _write_reg = (s, address, data) {
+	let word = bits.bit_and(data, 65535)
+	if _in_block(address, KPDR0) {
+		return _state(
+			s,
+			kpars(s),
+			_replace(kpdrs(s), _index(address, KPDR0), word),
+			upars(s),
+			updrs(s),
+			sr0(s),
+			sr2(s),
+			frozen(s),
+			last_va(s),
+			last_pa(s),
+			last_access(s),
+			last_mode(s),
+			translations(s),
+			aborts(s),
+			ksp(s),
+			usp(s)
+		)
+	}
+	if _in_block(address, KPAR0) {
+		return _state(
+			s,
+			_replace(kpars(s), _index(address, KPAR0), bits.bit_and(word, PAR_MASK)),
+			kpdrs(s),
+			upars(s),
+			updrs(s),
+			sr0(s),
+			sr2(s),
+			frozen(s),
+			last_va(s),
+			last_pa(s),
+			last_access(s),
+			last_mode(s),
+			translations(s),
+			aborts(s),
+			ksp(s),
+			usp(s)
+		)
+	}
+	if _in_block(address, UPDR0) {
+		return _state(
+			s,
+			kpars(s),
+			kpdrs(s),
+			upars(s),
+			_replace(updrs(s), _index(address, UPDR0), word),
+			sr0(s),
+			sr2(s),
+			frozen(s),
+			last_va(s),
+			last_pa(s),
+			last_access(s),
+			last_mode(s),
+			translations(s),
+			aborts(s),
+			ksp(s),
+			usp(s)
+		)
+	}
+	if _in_block(address, UPAR0) {
+		return _state(
+			s,
+			kpars(s),
+			kpdrs(s),
+			_replace(upars(s), _index(address, UPAR0), bits.bit_and(word, PAR_MASK)),
+			updrs(s),
+			sr0(s),
+			sr2(s),
+			frozen(s),
+			last_va(s),
+			last_pa(s),
+			last_access(s),
+			last_mode(s),
+			translations(s),
+			aborts(s),
+			ksp(s),
+			usp(s)
+		)
+	}
+	if equal(address, SR0) {
+		# Only abort flags, maintenance and enable are meaningful under program control.
+		let writable = bits.bit_and(word, SR0_ABORT + SR0_MAINT + SR0_ENABLE)
+		let fr = not equal(bits.bit_and(writable, SR0_ABORT), 0)
+		return _state(
+			s,
+			kpars(s),
+			kpdrs(s),
+			upars(s),
+			updrs(s),
+			writable,
+			sr2(s),
+			fr,
+			last_va(s),
+			last_pa(s),
+			last_access(s),
+			last_mode(s),
+			translations(s),
+			aborts(s),
+			ksp(s),
+			usp(s)
+		)
+	}
+	# SR1 reads zero and SR2 is read-only.
+	if equal(address, SR1) or equal(address, SR2) {
+		return s
+	}
+	return [@error, :kt11d, "address outside KT11-D internal register set"]
+}
+
+let _mode_code = (mode) {
+	if equal(mode, :kernel) {
+		return 0
+	}
+	if equal(mode, :user) {
+		return 3
+	}
+	return 1
+}
+
+let _page_arrays = (s, mode) {
+	if equal(mode, :kernel) {
+		return [kpars(s), kpdrs(s)]
+	}
+	if equal(mode, :user) {
+		return [upars(s), updrs(s)]
+	}
+	return :illegal
+}
+
+let _base_physical = (va) {
+	if va >= oct("160000") {
+		return va + oct("600000")
+	}
+	return va
+}
+
+# Access is :fetch, :read, :modify, or :write. Returns transition plus result.
+let translate_reference = (s, va, access, mode, role) {
+	if (va < 0) or (va > 65535) or not equal(va, truncate(va)) {
+		return [s, [@error, :kt11d, "virtual address must be an unsigned 16-bit byte address"]]
+	}
+	let managed = enabled(s) or (maintenance(s) and equal(role, :destination))
+	if not managed {
+		let pa = _base_physical(va)
+		return [
+			_state(
+				s,
+				kpars(s),
+				kpdrs(s),
+				upars(s),
+				updrs(s),
+				sr0(s),
+				sr2(s),
+				frozen(s),
+				va,
+				pa,
+				access,
+				mode,
+				translations(s) + 1,
+				aborts(s),
+				ksp(s),
+				usp(s)
+			),
+			[@kt11d_translation, va, pa, mode, access, :disabled]
+		]
+	}
+	let arrays = _page_arrays(s, mode)
+	let page = truncate(va / 8192)
+	let bn = truncate((va - (page * 8192)) / 64)
+	let low = va - (truncate(va / 64) * 64)
+	let par = 0
+	let pdr = 0
+	let flags = 0
+	if equal(arrays, :illegal) {
+		flags = SR0_NR
+	} else {
+		par = arrays[0][page]
+		pdr = arrays[1][page]
+		let acf = bits.bit_and(pdr, PDR_ACF_MASK)
+		if equal(acf, 0) or equal(acf, 4) {
+			flags = flags + SR0_NR
+		}
+		let plf = truncate(bits.bit_and(pdr, PDR_PLF_MASK) / 256)
+		let down = not equal(bits.bit_and(pdr, PDR_ED), 0)
+		if ((not down) and (bn > plf)) or (down and (bn < plf)) {
+			flags = flags + SR0_PL
+		}
+		let writing = equal(access, :write) or equal(access, :modify)
+		if writing and equal(acf, 2) {
+			flags = flags + SR0_RO
+		}
+	}
+	let pa = ((bits.bit_and(par, PAR_MASK) + bn) * 64) + low
+	if not equal(flags, 0) {
+		let next_sr0 = sr0(s)
+		let next_sr2 = sr2(s)
+		let next_frozen = frozen(s)
+		if not frozen(s) {
+			# Preserve enable/maintenance, replace hardware abort context bits 6:1.
+			let control = bits.bit_and(sr0(s), SR0_MAINT + SR0_ENABLE)
+			let context = (_mode_code(mode) * oct("000040")) + (page * 2)
+			next_sr0 = flags + control + context
+			next_frozen = true
+		}
+		let next = _state(
+			s,
+			kpars(s),
+			kpdrs(s),
+			upars(s),
+			updrs(s),
+			next_sr0,
+			next_sr2,
+			next_frozen,
+			va,
+			pa,
+			access,
+			mode,
+			translations(s) + 1,
+			aborts(s) + 1,
+			ksp(s),
+			usp(s)
+		)
+		return [next, [@kt11d_abort, flags, va, mode, page, access, ABORT_VECTOR]]
+	}
+	let kp = kpars(s)
+	let kd = kpdrs(s)
+	let up = upars(s)
+	let ud = updrs(s)
+	if equal(access, :write) or equal(access, :modify) {
+		if equal(mode, :kernel) {
+			kd = _replace(kd, page, bits.bit_or(pdr, PDR_W))
+		}
+		if equal(mode, :user) {
+			ud = _replace(ud, page, bits.bit_or(pdr, PDR_W))
+		}
+	}
+	let next_sr2 = sr2(s)
+	if equal(access, :fetch) and (not frozen(s)) {
+		next_sr2 = va
+	}
+	let next = _state(
+		s,
+		kp,
+		kd,
+		up,
+		ud,
+		sr0(s),
+		next_sr2,
+		frozen(s),
+		va,
+		pa,
+		access,
+		mode,
+		translations(s) + 1,
+		aborts(s),
+		ksp(s),
+		usp(s)
+	)
+	let realization = :enabled
+	if not enabled(s) {
+		realization = :maintenance_destination
+	}
+	return [next, [@kt11d_translation, va, pa, mode, access, page, realization]]
+}
+
+let translate = (s, va, access, mode) {
+	return translate_reference(s, va, access, mode, :ordinary)
+}
+
+let stack = (s, mode) {
+	if equal(mode, :kernel) {
+		return ksp(s)
+	}
+	if equal(mode, :user) {
+		return usp(s)
+	}
+	return [@error, :kt11d, "stack mode must be kernel or user"]
+}
+
+let _write_stack = (s, mode, value) {
+	let word = bits.bit_and(value, 65535)
+	if equal(mode, :kernel) {
+		return _state(
+			s,
+			kpars(s),
+			kpdrs(s),
+			upars(s),
+			updrs(s),
+			sr0(s),
+			sr2(s),
+			frozen(s),
+			last_va(s),
+			last_pa(s),
+			last_access(s),
+			last_mode(s),
+			translations(s),
+			aborts(s),
+			word,
+			usp(s)
+		)
+	}
+	if equal(mode, :user) {
+		return _state(
+			s,
+			kpars(s),
+			kpdrs(s),
+			upars(s),
+			updrs(s),
+			sr0(s),
+			sr2(s),
+			frozen(s),
+			last_va(s),
+			last_pa(s),
+			last_access(s),
+			last_mode(s),
+			translations(s),
+			aborts(s),
+			ksp(s),
+			word
+		)
+	}
+	return [@error, :kt11d, "stack mode must be kernel or user"]
+}
+
+let _clear_last_w = (s) {
+	let page = truncate(last_va(s) / 8192)
+	let kd = kpdrs(s)
+	let ud = updrs(s)
+	if equal(last_mode(s), :kernel) {
+		kd = _replace(kd, page, bits.bit_and(kd[page], 65535 - PDR_W))
+	}
+	if equal(last_mode(s), :user) {
+		ud = _replace(ud, page, bits.bit_and(ud[page], 65535 - PDR_W))
+	}
+	return _state(
+		s,
+		kpars(s),
+		kd,
+		upars(s),
+		ud,
+		sr0(s),
+		sr2(s),
+		frozen(s),
+		last_va(s),
+		last_pa(s),
+		last_access(s),
+		last_mode(s),
+		translations(s),
+		aborts(s),
+		ksp(s),
+		usp(s)
+	)
+}
+
+let transition = (s, event) {
+	match event {
+		[@init] {
+			return [new(), [@kt11d_init]]
+		}
+		[@read_internal, address] {
+			return [s, [@kt11d_internal, _read_reg(s, address)]]
+		}
+		[@write_internal, address, data] {
+			let next = _write_reg(s, address, data)
+			if is_error(next) {
+				return [s, next]
+			}
+			return [next, [@kt11d_internal, 0]]
+		}
+		[@translate, va, access, mode] {
+			return translate(s, va, access, mode)
+		}
+		[@translate_reference, va, access, mode, role] {
+			return translate_reference(s, va, access, mode, role)
+		}
+		[@stack_write, mode, value] {
+			let next = _write_stack(s, mode, value)
+			if is_error(next) {
+				return [s, next]
+			}
+			return [next, [@kt11d_stack, mode, value]]
+		}
+		[@clear_last_w] {
+			return [_clear_last_w(s), [@kt11d_w_clear]]
+		}
+	}
+	return [s, [@error, :kt11d, "unknown KT11-D event"]]
+}
+
+export(
+	:KPDR0,
+	:KPAR0,
+	:SR0,
+	:SR1,
+	:SR2,
+	:UPDR0,
+	:UPAR0,
+	:ABORT_VECTOR,
+	:SR0_NR,
+	:SR0_PL,
+	:SR0_RO,
+	:SR0_MAINT,
+	:SR0_ENABLE,
+	:PDR_W,
+	:PDR_ED,
+	:PDR_ACF_MASK,
+	:PDR_PLF_MASK,
+	:new,
+	:transition,
+	:translate,
+	:translate_reference,
+	:internal,
+	:kpars,
+	:kpdrs,
+	:upars,
+	:updrs,
+	:sr0,
+	:sr2,
+	:frozen,
+	:enabled,
+	:maintenance,
+	:last_va,
+	:last_pa,
+	:last_access,
+	:last_mode,
+	:translations,
+	:aborts,
+	:ksp,
+	:usp,
+	:stack
+)

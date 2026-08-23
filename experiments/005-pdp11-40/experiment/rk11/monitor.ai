@@ -1,0 +1,57 @@
+package "pdp11_40_rk11_monitor_005"
+
+let rk = import("./rk11")
+let sm = import("./state_machine")
+let inst = import("../observe/instruments")
+let bits = import("bits")
+
+let _func = (f) {
+	if equal(f, sm.FUNC_WRITE) {
+		return "WRITE"
+	}
+	if equal(f, sm.FUNC_READ) {
+		return "READ"
+	}
+	if equal(f, sm.FUNC_WRITE_CHECK) {
+		return "WCHK"
+	}
+	if equal(f, sm.FUNC_SEEK) {
+		return "SEEK"
+	}
+	if equal(f, sm.FUNC_READ_CHECK) {
+		return "RCHK"
+	}
+	if equal(f, sm.FUNC_DRIVE_RESET) {
+		return "DRESET"
+	}
+	if equal(f, sm.FUNC_WRITE_LOCK) {
+		return "WLOCK"
+	}
+	return "RESET"
+}
+
+let _flag = (value, mask) {
+	return inst.lamp(not equal(bits.bit_and(value, mask), 0))
+}
+
+let render = (device) {
+	let s = rk.status(device)
+	let state = rk.state(device)
+	let unit = sm.selected_unit(state)
+	let text = "RK11-D / RK05  DECPACK DISK\n\n"
+	text = text + "RKDS " + inst.oct(s[0], 6) + "  RKER " + inst.oct(s[1], 6) + "  RKCS " + inst.oct(s[2], 6) + "\n"
+	text = text + "RKWC " + inst.oct(s[3], 6) + "  RKBA " + inst.oct(s[4], 6) + "  RKDA " + inst.oct(s[5], 6) + "  RKDB " + inst.oct(s[6], 6) + "\n"
+	text = text + "ACTIVE " + inst.lamp(s[7]) + "  IRQ " + inst.lamp(s[8]) + "  FUNC " + _func(sm.last_function(state)) + "  BR5 VECTOR 000220\n"
+	text = text + "ERR " + _flag(s[2], sm.CS_ERR) + "  HE " + _flag(s[2], sm.CS_HE) + "  OVR " + _flag(s[1], sm.ER_OVR) + "  WLO " + _flag(s[1], sm.ER_WLO) + "  NXM " + _flag(s[1], sm.ER_NXM) + "  WCE " + _flag(s[1], sm.ER_WCE) + "\n"
+	text = text + "NXD " + _flag(s[1], sm.ER_NXD) + "  NXC " + _flag(s[1], sm.ER_NXC) + "  NXS " + _flag(s[1], sm.ER_NXS) + "  CSE " + _flag(s[1], sm.ER_CSE) + "\n\n"
+	text = text + "DRIVE " + inst.oct(unit, 1) + "  CYL " + inst.oct(sm.cylinder(state), 3) + "  SURF " + inst.oct(sm.surface(state), 1) + "  SECTOR " + inst.oct(sm.sector(state), 2) + "\n"
+	text = text + "ATTACHED " + inst.lamp(rk.attached(device, unit)) + "  WRITE LOCK " + inst.lamp(rk.write_locked(device, unit)) + "\n"
+	let p = rk.path(device, unit)
+	if not equal(p, "") {
+		text = text + "PACK " + p + "\n"
+	}
+	text = text + "\nREADS " + inst.oct(s[9], 6) + "  WRITES " + inst.oct(s[10], 6) + "  BYTES IN " + inst.oct(s[11], 8) + "  OUT " + inst.oct(s[12], 8) + "\n"
+	return text
+}
+
+export(:render)

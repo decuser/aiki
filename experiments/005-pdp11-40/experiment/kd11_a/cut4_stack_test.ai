@@ -1,0 +1,127 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let observer = import("../observe/observer")
+let addressing = import("./addressing")
+let processor = import("./processor")
+let regs = import("./registers")
+let machine_mod = import("../machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let samew = (value, text) {
+	return fixed.same(value, w(text))
+}
+
+let dep = (machine, address, value) {
+	return machine_mod.diagnostic_bus_cycle(machine, :dato, oct(address), oct(value))
+}
+
+let setup = () {
+	let machine = machine_mod.new_silent()
+	let cpu = processor.new(observer.silent())
+	return [machine, cpu, processor.registers(cpu)]
+}
+
+test.run("nonaltering DATI through SP is exempt in yellow zone", () {
+	let x = setup()
+	let machine = x[0]
+	let r = x[2]
+	dep(machine, "000350", "012345")
+	regs.set_sp(r, w("000350"))
+	let operand = addressing.resolve(r, machine_mod.unibus(machine), oct("16"), false, :read)
+	test.equal(shape(operand), :operand)
+	test.equal(addressing.stack_guard(operand), :ok)
+	test.equal(samew(addressing.value(operand), "012345"), true)
+})
+
+
+test.run("altering SP reference reports yellow zone after admission", () {
+	let x = setup()
+	let machine = x[0]
+	let r = x[2]
+	regs.set_sp(r, w("000350"))
+	let operand = addressing.resolve(r, machine_mod.unibus(machine), oct("16"), false, :address)
+	test.equal(shape(operand), :operand)
+	test.equal(addressing.stack_guard(operand), :yellow)
+})
+
+
+test.run("altering SP reference in red zone is rejected before bus operation", () {
+	let x = setup()
+	let machine = x[0]
+	let r = x[2]
+	regs.set_sp(r, w("000330"))
+	let operand = addressing.resolve(r, machine_mod.unibus(machine), oct("16"), false, :address)
+	test.equal(shape(operand), :cpu_stack_red)
+	test.equal(samew(regs.sp(r), "000330"), true)
+})
+
+
+test.run("yellow-zone instruction completes then traps through vector 4", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(machine, "001000", "005016")  # CLR (SP)
+	dep(machine, "000350", "012345")
+	dep(machine, "000004", "003000")
+	dep(machine, "000006", "000000")
+	regs.set_sp(r, w("000350"))
+	processor.start(cpu, w("001000"))
+	processor.step_instruction(cpu, machine_mod.unibus(machine))
+	let value = machine_mod.diagnostic_bus_cycle(machine, :dati, oct("000350"), 0)
+	test.equal(value[2], oct("000000"))
+	test.equal(samew(regs.pc(r), "003000"), true)
+	test.equal(samew(regs.sp(r), "000344"), true)
+})
+
+
+test.run("red-zone instruction aborts and uses emergency stack", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(machine, "001000", "005016")  # CLR (SP)
+	dep(machine, "000330", "012345")
+	dep(machine, "000004", "003000")
+	dep(machine, "000006", "000000")
+	regs.set_sp(r, w("000330"))
+	regs.set_psw(r, w("000004"))
+	processor.start(cpu, w("001000"))
+	processor.step_instruction(cpu, machine_mod.unibus(machine))
+	let untouched = machine_mod.diagnostic_bus_cycle(machine, :dati, oct("000330"), 0)
+	let saved_pc = machine_mod.diagnostic_bus_cycle(machine, :dati, oct("000000"), 0)
+	let saved_ps = machine_mod.diagnostic_bus_cycle(machine, :dati, oct("000002"), 0)
+	test.equal(untouched[2], oct("012345"))
+	test.equal(saved_pc[2], oct("001002"))
+	test.equal(saved_ps[2], oct("000004"))
+	test.equal(samew(regs.pc(r), "003000"), true)
+	test.equal(samew(regs.sp(r), "000000"), true)
+})
+
+
+test.run("trap crossing into red zone restarts on emergency stack and vector 4", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(machine, "001000", "000003")  # BPT initially wants vector 14
+	dep(machine, "000004", "003000")
+	dep(machine, "000006", "000000")
+	regs.set_sp(r, w("000342"))
+	regs.set_psw(r, w("000004"))
+	processor.start(cpu, w("001000"))
+	processor.step_instruction(cpu, machine_mod.unibus(machine))
+	let saved_pc = machine_mod.diagnostic_bus_cycle(machine, :dati, oct("000000"), 0)
+	let saved_ps = machine_mod.diagnostic_bus_cycle(machine, :dati, oct("000002"), 0)
+	test.equal(saved_pc[2], oct("001002"))
+	test.equal(saved_ps[2], oct("000004"))
+	test.equal(samew(regs.pc(r), "003000"), true)
+})

@@ -1,0 +1,22 @@
+package "pdp11_40_core_memory_monitor_005"
+
+let memory_mod = import("./memory")
+let inst = import("../observe/instruments")
+
+let render = (memory) {
+	let s = memory_mod.status(memory)
+	let c = s[7]
+	let pause = ":none"
+	if not equal(s[3], :none) {
+		pause = inst.oct(s[3], 6)
+	}
+	let text = "CORE MEMORY  " + to_str(truncate(s[0] / 1024)) + "K WORDS\n"
+	text = text + "RANGE 000000 - " + inst.oct(s[1], 6) + "\n\n"
+	text = text + "PHASE " + to_str(s[2]) + "   DATIP PAUSE " + pause + "\n\n"
+	text = text + "LAST " + to_str(s[4]) + "\n"
+	text = text + "ADDR " + inst.oct(s[5], 6) + "   DATA " + inst.oct(s[6], 6) + "\n\n"
+	text = text + "READS " + inst.oct(c[0], 6) + "   WRITES " + inst.oct(c[1], 6) + "   DATOB " + inst.oct(c[2], 6) + "\n"
+	return text
+}
+
+export(:render)

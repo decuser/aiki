@@ -110,6 +110,16 @@ var authorityPolicy = map[string][]string{
 		"_hash_keys",
 		"_hash_values",
 	},
+	"lib/state_machine/ffi.ai": {
+		"_state_machine_compile",
+		"_state_machine_new",
+		"_state_machine_step",
+		"_state_machine_run", "_state_machine_run_until",
+		"_state_machine_state",
+		"_state_machine_slot",
+		"_state_machine_outputs",
+		"_state_machine_dropped",
+	},
 	"lib/path/path.ai": {
 		"_path_separator",
 	},

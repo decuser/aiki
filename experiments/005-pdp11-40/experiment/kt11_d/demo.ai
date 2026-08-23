@@ -1,0 +1,161 @@
+package "pdp11_40_kt11_d_demo_005"
+
+let fixed = import("machine/ffi")
+let number = import("number")
+let processor = import("../kd11_a/processor")
+let regs = import("../kd11_a/registers")
+let kl = import("../kl11/kl11")
+let kl_sm = import("../kl11/state_machine")
+let kt = import("./kt11_d")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let _dep = (machine, machine_mod, address, word) {
+	let r = machine_mod.diagnostic_bus_cycle(machine, :dato, oct(address), oct(word))
+	if is_error(r) or equal(shape(r), :no_response) {
+		return [@error, :kt11d_demo, "deposit failed at " + address]
+	}
+	return true
+}
+
+let _deposit = (machine, machine_mod, words) {
+	let i = 0
+	while i < length(words) {
+		let wrote = _dep(machine, machine_mod, words[i][0], words[i][1])
+		if is_error(wrote) {
+			return wrote
+		}
+		i = i + 1
+	}
+	return true
+}
+
+let _prepare = (machine, machine_mod, pc, sp, ps) {
+	let cpu = machine_mod.kd11_a_processor(machine)
+	let r = processor.registers(cpu)
+	regs.set_reg(r, regs.SP, fixed.word(oct(sp)))
+	regs.set_psw(r, fixed.word(oct(ps)))
+	let started = processor.start(cpu, fixed.word(oct(pc)))
+	if is_error(started) {
+		return started
+	}
+	return machine_mod.cpu_halt(machine)
+}
+
+# Guest programs its own KPAR/KPDR registers, enables relocation, maps Kernel
+# page 7 onto the physical I/O page, sends octal 101 ('A') through KL11, and HALTs.
+let load_map = (machine, machine_mod) {
+	kt.init(machine_mod.kt11_d(machine))
+	kl.init(machine_mod.kl11(machine))
+	let words = [
+		["001000", "012737"],
+		["001002", "000000"],
+		["001004", "172340"],
+		["001006", "012737"],
+		["001010", "077406"],
+		["001012", "172300"],
+		["001014", "012737"],
+		["001016", "007600"],
+		["001020", "172356"],
+		["001022", "012737"],
+		["001024", "077406"],
+		["001026", "172316"],
+		["001030", "012737"],
+		["001032", "000001"],
+		["001034", "177572"],
+		["001036", "012737"],
+		["001040", "000101"],
+		["001042", "177566"],
+		["001044", "000000"]
+	]
+	let loaded = _deposit(machine, machine_mod, words)
+	if is_error(loaded) {
+		return loaded
+	}
+	let prepared = _prepare(machine, machine_mod, "001000", "001400", "000000")
+	if is_error(prepared) {
+		return prepared
+	}
+	return [@kt11d_map_loaded, oct("001000")]
+}
+
+let run_map = (machine, machine_mod) {
+	let loaded = load_map(machine, machine_mod)
+	if is_error(loaded) {
+		return loaded
+	}
+	let cpu = machine_mod.kd11_a_processor(machine)
+	let continued = processor.continue_run(cpu)
+	if is_error(continued) {
+		return continued
+	}
+	let ran = machine_mod.cpu_run(machine, 64)
+	if is_error(ran) {
+		return ran
+	}
+	let tx = machine_mod.advance_time(machine, kl_sm.TX_DELAY_NS)
+	if is_error(tx) {
+		return tx
+	}
+	let ms = kt.status(machine_mod.kt11_d(machine))
+	let ks = kl.status(machine_mod.kl11(machine))
+	return [@kt11d_map_demo, ms, ks]
+}
+
+# Guest enables page 0, leaves page 1 nonresident, and references virtual 020000.
+# KT11-D aborts through Kernel virtual vector 000250; the handler HALTs so SR0/SR2
+# can be inspected without further architectural activity obscuring the fault.
+let load_fault = (machine, machine_mod) {
+	kt.init(machine_mod.kt11_d(machine))
+	let words = [
+		["001000", "012737"],
+		["001002", "000000"],
+		["001004", "172340"],
+		["001006", "012737"],
+		["001010", "077406"],
+		["001012", "172300"],
+		["001014", "012737"],
+		["001016", "000001"],
+		["001020", "177572"],
+		["001022", "013700"],
+		["001024", "020000"],
+		["001026", "000000"],
+		["000250", "001100"],
+		["000252", "000000"],
+		["001100", "000000"]
+	]
+	let loaded = _deposit(machine, machine_mod, words)
+	if is_error(loaded) {
+		return loaded
+	}
+	let prepared = _prepare(machine, machine_mod, "001000", "001400", "000000")
+	if is_error(prepared) {
+		return prepared
+	}
+	return [@kt11d_fault_loaded, oct("001000")]
+}
+
+let run_fault = (machine, machine_mod) {
+	let loaded = load_fault(machine, machine_mod)
+	if is_error(loaded) {
+		return loaded
+	}
+	let cpu = machine_mod.kd11_a_processor(machine)
+	let continued = processor.continue_run(cpu)
+	if is_error(continued) {
+		return continued
+	}
+	let ran = machine_mod.cpu_run(machine, 64)
+	if is_error(ran) {
+		return ran
+	}
+	return [
+		@kt11d_fault_demo,
+		kt.status(machine_mod.kt11_d(machine)),
+		fixed.number(regs.pc(processor.registers(cpu)))
+	]
+}
+
+export(:load_map, :run_map, :load_fault, :run_fault)

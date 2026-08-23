@@ -1,0 +1,27 @@
+let test = import("test")
+let activity = import("./view_activity")
+
+test.run("tab workspace activates only the foreground view", () {
+	let kinds = ["ky11-d", "kd11-a", "unibus", "memory", "power"]
+	let active = activity.initial(kinds)
+	test.equal(active, ["ky11-d"])
+	test.equal(activity.active(active, "ky11-d"), true)
+	test.equal(activity.active(active, "kd11-a"), false)
+	active = activity.activate(kinds, "unibus")
+	test.equal(active, ["unibus"])
+	test.equal(activity.active(active, "ky11-d"), false)
+	test.equal(activity.active(active, "unibus"), true)
+})
+
+
+test.run("detached one-view client remains active", () {
+	let active = activity.initial(["memory"])
+	test.equal(active, ["memory"])
+	test.equal(activity.active(active, "memory"), true)
+})
+
+
+test.run("workspace cannot activate a view it did not subscribe", () {
+	let result = activity.activate(["ky11-d", "kd11-a"], "power")
+	test.equal(is_error(result), true)
+})

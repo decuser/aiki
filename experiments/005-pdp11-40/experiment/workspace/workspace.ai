@@ -5,7 +5,6 @@ let store = import("store")
 let str = import("string")
 let system = import("system")
 let term = import("term")
-let time = import("time")
 let keys_mod = import("../host/keys")
 let views = import("../observe/views")
 
@@ -61,70 +60,287 @@ let _receiver = (endpoint, changed) {
 		} else {
 			let parts = line |> str.split("\t")
 			if length(parts) >= 2 {
-				send(changed, [@snapshot, parts[0], views.decode_text(parts[1])])
+				if equal(parts[0], "console") {
+					send(changed, [@console, equal(parts[1], "1")])
+				} else if equal(parts[0], "notice") {
+					send(changed, [@notice, views.decode_text(parts[1])])
+				} else {
+					send(changed, [@snapshot, parts[0], views.decode_text(parts[1])])
+				}
 			}
 		}
 	}
 }
 
-let changed = channel()
-spawn(_receiver, endpoint, changed)
-let keys = keys_mod.start()
+let esc = to_str(chr(27))
+let clear = esc + "[2J" + esc + "[H"
+let erase_line = esc + "[2K"
+let hide_cursor = esc + "[?25l"
+let show_cursor = esc + "[?25h"
+let reverse = esc + "[7m"
+let normal = esc + "[0m"
+
+let size = term.size(:stdout)
+let columns = 80
+let rows = 24
+if not is_error(size) {
+	columns = size[0]
+	rows = size[1]
+}
+
+if rows < 10 {
+	rows = 10
+}
+
+let _at = (row, column) {
+	return esc + "[" + to_str(row) + ";" + to_str(column) + "H"
+}
+
 let selected = 0
 let command_line = ""
-let notice = "Tab next view  ^O detach  ^Q close workspace"
-let clear = to_str(chr(27)) + "[2J" + to_str(chr(27)) + "[H"
+let console_ready = false
+let history = []
 
-let _tabs = () {
-	let text = ""
+let _clip = (text) {
+	# Instrument text itself contains no cursor-positioning escapes. Tabs are
+	# rendered separately and already width-bounded.
+	if length(text) <= columns {
+		return text
+	}
+	return str.substring(text, 0, columns)
+}
+
+# Compact [name] tabs, wrapping to a second row when required. The selected tab
+# uses reverse video without consuming extra columns.
+let _tab_rows = () {
+	let rendered = []
+	let current = ""
+	let current_width = 0
 	let j = 0
 	while j < length(kinds) {
+		let plain = "[" + kinds[j] + "]"
+		let width = length(plain)
+		if current_width > 0 and (current_width + width) > columns {
+			rendered = append(rendered, current)
+			current = ""
+			current_width = 0
+		}
+		let tab = plain
 		if equal(j, selected) {
-			text = text + "[ " + kinds[j] + " ] "
-		} else {
-			text = text + "  " + kinds[j] + "   "
+			tab = reverse + plain + normal
+		}
+		current = current + tab
+		current_width = current_width + width
+		j = j + 1
+	}
+	if current_width > 0 {
+		rendered = append(rendered, current)
+	}
+	return rendered
+}
+
+let _history_add = (text) {
+	if equal(text, "") {
+		return true
+	}
+	let lines = text |> str.split("\n")
+	let j = 0
+	while j < length(lines) {
+		if not equal(lines[j], "") {
+			history = append(history, lines[j])
 		}
 		j = j + 1
 	}
-	return text
-}
-
-let redraw = () {
-	io.write(:stdout, clear)
-	println("Aiki PDP-11/40 device workspace")
-	println(_tabs())
-	println("------------------------------------------------------------")
-	println(store.get(snapshots, selected))
-	println("------------------------------------------------------------")
-	println(notice)
-	if equal(kinds[selected], "ky11-d") {
-		io.write(:stdout, "KY11-D> " + command_line)
+	# History is intentionally small; it is only visible on the KY11-D input tab.
+	while length(history) > 32 {
+		let kept = []
+		let k = 1
+		while k < length(history) {
+			kept = append(kept, history[k])
+			k = k + 1
+		}
+		history = kept
 	}
 	return true
+}
+
+let _clear_screen = () {
+	io.write(:stdout, hide_cursor + clear)
+	return true
+}
+
+let _render_all = () {
+	let tabs = _tab_rows()
+	_clear_screen()
+	let row = 1
+	let j = 0
+	while j < length(tabs) and row <= rows {
+		io.write(:stdout, _at(row, 1) + erase_line + tabs[j])
+		row = row + 1
+		j = j + 1
+	}
+	if row <= rows {
+		io.write(
+			:stdout,
+			_at(row, 1) + erase_line + "------------------------------------------------------------"
+		)
+		row = row + 1
+	}
+	let input_view = equal(kinds[selected], "ky11-d")
+	let footer_rows = 1
+	let command_rows = 0
+	if input_view {
+		# Keep a compact history/prompt viewport only where keyboard input exists.
+		command_rows = 5
+	}
+	let body_end = rows - footer_rows - command_rows
+	let body = store.get(snapshots, selected) |> str.split("\n")
+	j = 0
+	while row <= body_end {
+		let text = ""
+		if j < length(body) {
+			text = body[j]
+			j = j + 1
+		}
+		io.write(:stdout, _at(row, 1) + erase_line + _clip(text))
+		row = row + 1
+	}
+	if input_view {
+		let history_rows = command_rows - 1
+		let first = length(history) - history_rows
+		if first < 0 {
+			first = 0
+		}
+		j = first
+		while row < rows {
+			let text = ""
+			if j < length(history) {
+				text = history[j]
+				j = j + 1
+			}
+			io.write(:stdout, _at(row, 1) + erase_line + _clip(text))
+			row = row + 1
+		}
+		let prompt = ""
+		if console_ready {
+			prompt = "KY11-D> " + command_line
+		}
+		let cursor = hide_cursor
+		if not equal(prompt, "") {
+			cursor = show_cursor
+		}
+		io.write(:stdout, _at(rows, 1) + erase_line + _clip(prompt) + cursor)
+	} else {
+		io.write(
+			:stdout,
+			_at(rows, 1) + erase_line + "Tab next  Shift-Tab prev  ^O detach  ^Q close" + hide_cursor
+		)
+	}
+	return true
+}
+
+let _activate_selected = () {
+	command_line = ""
+	console_ready = false
+	io.write(endpoint, "active\t" + kinds[selected] + "\n")
+	_render_all()
+	return true
+}
+
+let _next_view = () {
+	selected = selected + 1
+	if selected >= length(kinds) {
+		selected = 0
+	}
+	return _activate_selected()
+}
+
+let _previous_view = () {
+	selected = selected - 1
+	if selected < 0 {
+		selected = length(kinds) - 1
+	}
+	return _activate_selected()
+}
+
+let _remove_selected = () {
+	let old_kinds = kinds
+	let old_snapshots = snapshots
+	let removed = selected
+	let next_kinds = []
+	let snapshot_text = []
+	let j = 0
+	while j < length(old_kinds) {
+		if not equal(j, removed) {
+			next_kinds = append(next_kinds, old_kinds[j])
+			snapshot_text = append(snapshot_text, store.get(old_snapshots, j))
+		}
+		j = j + 1
+	}
+	kinds = next_kinds
+	if empty(kinds) {
+		return false
+	}
+	snapshots = store.new(length(kinds))
+	j = 0
+	while j < length(kinds) {
+		store.set(snapshots, j, snapshot_text[j])
+		j = j + 1
+	}
+	if selected >= length(kinds) {
+		selected = length(kinds) - 1
+	}
+	_activate_selected()
+	return true
+}
+
+let _add_view = (kind) {
+	if _index(kind) >= 0 {
+		selected = _index(kind)
+		return _activate_selected()
+	}
+	let old = snapshots
+	let old_count = length(kinds)
+	kinds = append(kinds, kind)
+	snapshots = store.new(length(kinds))
+	let j = 0
+	while j < old_count {
+		store.set(snapshots, j, store.get(old, j))
+		j = j + 1
+	}
+	store.set(snapshots, old_count, "waiting for " + kind + "...")
+	selected = old_count
+	return _activate_selected()
 }
 
 let detach = () {
 	let dir = system.env("AIKI_PDP_EXPERIMENT_DIR")
 	if is_error(dir) {
-		notice = "detach unavailable: AIKI_PDP_EXPERIMENT_DIR not set"
-		return false
+		_history_add("detach unavailable: AIKI_PDP_EXPERIMENT_DIR not set")
+		return [false, false]
 	}
+	let kind = kinds[selected]
 	let child = process.start("sh", [
 		dir + "/observe/open.sh",
 		"detached",
 		to_str(port),
-		kinds[selected]
+		kind
 	])
 	if is_error(child) {
-		notice = "detach failed: " + inspect(child)
-		return false
+		_history_add("detach failed: " + inspect(child))
+		return [false, false]
 	}
-	notice = "detached " + kinds[selected]
-	return true
+	_history_add("detached " + kind)
+	let remains = _remove_selected()
+	return [true, remains]
 }
 
+let changed = channel()
+spawn(_receiver, endpoint, changed)
+let keys = keys_mod.start()
 let raw_state = term.raw(:stdin)
-redraw()
+_render_all()
+
 let alive = true
 while alive {
 	select {
@@ -134,12 +350,32 @@ while alive {
 					let idx = _index(kind)
 					if idx >= 0 {
 						store.set(snapshots, idx, text)
-						redraw()
+						if equal(idx, selected) {
+							_render_all()
+						}
+					}
+				}
+				[@console, ready] {
+					console_ready = ready
+					if not ready {
+						command_line = ""
+					}
+					_render_all()
+				}
+				[@notice, text] {
+					let prefix = "__reattach__:"
+					let is_reattach = false
+					if length(text) >= length(prefix) {
+						is_reattach = equal(str.substring(text, 0, length(prefix)), prefix)
+					}
+					if is_reattach {
+						_add_view(str.substring(text, length(prefix), length(text)))
+					} else if not equal(text, "") and not equal(text, "ok") {
+						_history_add(text)
+						_render_all()
 					}
 				}
 				[@closed] {
-					notice = "aiki-pdp connection closed"
-					redraw()
 					alive = false
 				}
 			}
@@ -150,35 +386,46 @@ while alive {
 					alive = false
 				}
 				[@input_error, msg] {
-					notice = msg
+					_history_add(msg)
 					alive = false
 				}
 				[@key, code] {
 					if equal(code, 9) {
-						selected = selected + 1
-						if selected >= length(kinds) {
-							selected = 0
+						_next_view()
+					} else if equal(code, 27) {
+						let e1 = recv(keys)
+						let e2 = recv(keys)
+						if equal(shape(e1), :key) and equal(shape(e2), :key) {
+							if equal(e1[0], 91) and equal(e2[0], 90) {
+								_previous_view()
+							}
 						}
-						command_line = ""
-						redraw()
 					} else if equal(code, 15) {
-						detach()
-						redraw()
+						let moved = detach()
+						if moved[0] and not moved[1] {
+							alive = false
+						}
 					} else if equal(code, 17) {
 						alive = false
-					} else if equal(kinds[selected], "ky11-d") {
+					} else if equal(kinds[selected], "ky11-d") and console_ready {
 						if equal(code, 10) or equal(code, 13) {
-							io.write(endpoint, "cmd\t" + command_line + "\n")
+							let submitted = command_line
+							_history_add("KY11-D> " + submitted)
 							command_line = ""
-							redraw()
+							_render_all()
+							io.write(endpoint, "cmd\t" + submitted + "\n")
 						} else if equal(code, 8) or equal(code, 127) {
 							if length(command_line) > 0 {
 								command_line = str.substring(command_line, 0, length(command_line) - 1)
-								redraw()
+								_render_all()
 							}
-						} else if code >= 32 and code < 127 {
-							command_line = command_line + to_str(chr(code))
-							redraw()
+						} else {
+							let printable_low = code >= 32
+							let printable_high = code < 127
+							if printable_low and printable_high {
+								command_line = command_line + to_str(chr(code))
+								_render_all()
+							}
 						}
 					}
 				}
@@ -187,5 +434,6 @@ while alive {
 	}
 }
 
+io.write(:stdout, show_cursor + _at(rows, 1) + "\n")
 term.restore(raw_state)
 io.close(endpoint)

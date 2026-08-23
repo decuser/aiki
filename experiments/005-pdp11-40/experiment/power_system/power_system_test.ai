@@ -1,0 +1,61 @@
+let test = import("test")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+let power_mod = import("./power")
+let invariants = import("./invariants")
+
+test.run("power-down asserts AC LO before DC LO", () {
+	let first = sm.transition(sm.new_on(), [@switch, :off])
+	let s1 = first[0]
+	test.equal(sm.phase(s1), :powering_down)
+	test.equal(sm.ac_lo(s1), true)
+	test.equal(sm.dc_lo(s1), false)
+	test.equal(sm.logic_power(s1), true)
+	let s2 = sm.transition(s1, [@advance])[0]
+	test.equal(sm.phase(s2), :off)
+	test.equal(sm.ac_lo(s2), true)
+	test.equal(sm.dc_lo(s2), true)
+	test.equal(sm.logic_power(s2), false)
+})
+
+
+test.run("power-up clears DC LO before AC LO", () {
+	let first = sm.transition(sm.new_off(), [@switch, :lock])
+	let s1 = first[0]
+	test.equal(sm.phase(s1), :powering_up)
+	test.equal(sm.switch_position(s1), :lock)
+	test.equal(sm.ac_lo(s1), true)
+	test.equal(sm.dc_lo(s1), false)
+	let s2 = sm.transition(s1, [@advance])[0]
+	test.equal(sm.phase(s2), :on)
+	test.equal(sm.switch_position(s2), :lock)
+	test.equal(sm.ac_lo(s2), false)
+	test.equal(sm.dc_lo(s2), false)
+})
+
+
+test.run("ON and LOCK do not disturb electrical power state", () {
+	let s = sm.transition(sm.new_on(), [@switch, :lock])[0]
+	test.equal(sm.phase(s), :on)
+	test.equal(sm.logic_power(s), true)
+	test.equal(sm.ac_lo(s), false)
+	test.equal(sm.dc_lo(s), false)
+})
+
+
+test.run("power invariants certify both signal orders", () {
+	test.equal(invariants.valid(sm.new_on()), true)
+	test.equal(invariants.valid(sm.new_off()), true)
+	test.equal(invariants.down_order(), true)
+	test.equal(invariants.up_order(), true)
+})
+
+
+test.run("mutable power wrapper preserves pure transition result", () {
+	let p = power_mod.new(observer_mod.silent())
+	let t = power_mod.set_switch(p, :off)
+	test.equal(shape(t), :power_transition)
+	test.equal(power_mod.status(p)[0], :powering_down)
+	power_mod.advance(p)
+	test.equal(power_mod.status(p)[0], :off)
+})

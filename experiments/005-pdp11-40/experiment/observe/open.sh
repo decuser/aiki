@@ -17,9 +17,9 @@ for terminal in "${AIKI_PDP_TERMINAL:-}" x-terminal-emulator gnome-terminal mate
   [ -n "$terminal" ] || continue
   command -v "$terminal" >/dev/null 2>&1 || continue
   case "$(basename "$terminal")" in
-    gnome-terminal|mate-terminal|xfce4-terminal) "$terminal" --title="$title" -- bash -lc "$command_line; exec bash" >/dev/null 2>&1 & ;;
-    konsole) "$terminal" --new-tab -p tabtitle="$title" -e bash -lc "$command_line; exec bash" >/dev/null 2>&1 & ;;
-    *) "$terminal" -T "$title" -e bash -lc "$command_line; exec bash" >/dev/null 2>&1 & ;;
+    gnome-terminal|mate-terminal|xfce4-terminal) "$terminal" --title="$title" -- bash -lc "$command_line" >/dev/null 2>&1 & ;;
+    konsole) "$terminal" --new-tab -p tabtitle="$title" -e bash -lc "$command_line" >/dev/null 2>&1 & ;;
+    *) "$terminal" -T "$title" -e bash -lc "$command_line" >/dev/null 2>&1 & ;;
   esac
   exit 0
 done

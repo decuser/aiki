@@ -1,0 +1,21 @@
+package "pdp11_40_kl11_invariants_005"
+
+let sm = import("./state_machine")
+
+let check = (s) {
+	if sm.rx_request(s) and (not sm.rx_done(s) or not sm.rx_ie(s)) {
+		return [@error, :invariant, "KL11 receiver request requires DONE and IE"]
+	}
+	if sm.tx_request(s) and (not sm.tx_ready(s) or not sm.tx_ie(s)) {
+		return [@error, :invariant, "KL11 transmitter request requires READY and IE"]
+	}
+	if sm.rx_data(s) < 0 or sm.rx_data(s) > 255 {
+		return [@error, :invariant, "KL11 receiver buffer must remain one byte"]
+	}
+	if sm.tx_data(s) < 0 or sm.tx_data(s) > 255 {
+		return [@error, :invariant, "KL11 transmitter buffer must remain one byte"]
+	}
+	return true
+}
+
+export(:check)

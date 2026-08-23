@@ -1,0 +1,61 @@
+# Hot Cut-7 KD11-A intrinsic profiling witness.
+# Reuses one admitted machine/program for many complete guest runs and omits
+# cooperative sleeps so profiler evidence is dominated by active execution.
+let time = import("time")
+let fixed = import("machine/ffi")
+let number = import("number")
+let observer = import("../../experiments/005-pdp11-40/experiment/observe/observer")
+let processor = import("../../experiments/005-pdp11-40/experiment/kd11_a/processor")
+let regs = import("../../experiments/005-pdp11-40/experiment/kd11_a/registers")
+let machine_mod = import("../../experiments/005-pdp11-40/experiment/machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let machine = machine_mod.new(observer.silent())
+let cpu = processor.new(observer.silent())
+let r = processor.registers(cpu)
+let dep = (address, value) {
+	machine_mod.diagnostic_bus_cycle(machine, :dato, oct(address), oct(value))
+}
+
+dep("001000", "012700")
+dep("001002", "072460")
+dep("001004", "005201")
+dep("001006", "077002")
+dep("001010", "000000")
+
+let repeats = 100
+let complete = 0
+let total_batches = 0
+let before = time.now()
+while complete < repeats {
+	regs.set_reg(r, 1, w("000000"))
+	processor.start(cpu, w("001000"))
+	let run_ok = true
+	while equal(processor.mode(cpu), :running) and run_ok {
+		let rr = processor.run(cpu, machine_mod.unibus(machine), 12288)
+		if is_error(rr) {
+			run_ok = false
+		} else {
+			total_batches = total_batches + 1
+		}
+	}
+	if not run_ok or not equal(processor.mode(cpu), :halted) or not fixed.same(regs.reg(r, 1), w("072460")) or not fixed.same(regs.pc(r), w("001012")) {
+		println("KD11-A HOT PROFILE FAIL")
+		quit()
+	}
+	complete = complete + 1
+}
+
+let after = time.now()
+println("KD11-A HOT PROFILE PASS")
+println("complete runs " + to_str(complete))
+println("guest instructions " + to_str(60002 * complete))
+println("supervisor batches " + to_str(total_batches))
+println("host ms " + to_str(after - before))

@@ -131,9 +131,14 @@ include `status`, `break`, `quit`, `views`, `view DEVICE`, `detach DEVICE`, and
 `console COMMAND`; `^T`, `^C`, and `^D` are host-key equivalents for status,
 break, and quit. Command history is persisted under the user's Aiki state path.
 
-Within the workspace, Tab selects the next device, `^O` detaches the selected
-view, and `^Q` closes the workspace. KY11-D is interactive; current non-console
-views are output-only and redraw in place.
+Within the workspace, Tab selects the next device, Shift-Tab selects the previous
+device, and `^O` detaches (moves) the selected device into its own window. The
+detached device is removed from the workspace tab set. In a detached instrument,
+`^O` reattaches the view to the originating workspace and `^Q` closes + reattaches,
+so an admitted view is never orphaned. Workspace tabs use compact `[name]` chrome,
+wrap to a second row when needed, and display-only instruments receive all remaining
+terminal rows. `^Q` closes the workspace.
+KY11-D is interactive; current non-console views are output-only and redraw in place.
 
 
 ## Cut 2 — semantic UNIBUS
@@ -159,3 +164,118 @@ For the entire experiment:
 aiki test ./...
 ./run.sh
 ```
+
+## Cut 3 — core memory
+
+Cut 3 admits configurable PDP-11/40 core memory in legal 8K-word increments as
+the first real UNIBUS slave. The ordinary experiment configuration starts with
+32K words, but installed core is a machine property rather than an architectural
+constant. The controlling local handbook is
+`core_memory/README.md`; the experiment-wide handbook/invariant policy is
+`HANDBOOK.md`.
+
+The memory implementation preserves the established state-machine architecture:
+
+```text
+control state + bus event + addressed current word
+    -> next control state + slave response + explicit storage effects
+```
+
+Focused certification:
+
+```sh
+aiki test experiments/005-pdp11-40/experiment/core_memory/core_memory_test.ai
+```
+
+The UNIBUS suite also now certifies executable transaction/fabric/arbitration
+invariants and functional attachment ports.
+
+The experiment runner intentionally executes from the **repository root**. The
+current Aiki alpha's module resolution is cwd-sensitive for this tree; running
+the same test walk from inside the experiment directory is not authoritative.
+
+### Visible Cut 3 operation
+
+Run the supervisor from repository root:
+
+```sh
+experiments/005-pdp11-40/experiment/aiki-pdp.sh
+```
+
+The tabbed workspace now includes `memory`. Tab to `[unibus]` and `[memory]`
+while issuing these modern supervisor diagnostics in the supervisor terminal:
+
+```text
+bus dato 000100 012345
+bus dati 000100
+bus datob 000101 000077
+bus dati 000100
+bus datip 000100
+bus dato 000100 000001
+```
+
+These commands exercise the admitted UNIBUS/core-memory path using a synthetic
+`:diagnostic` bus master. They are deliberately not KD11-A execution and do not
+make KY11-D EXAM/DEP work ahead of Cut 4.
+
+Expected visible behavior includes the core-memory attachment among the admitted
+UNIBUS devices, moving DATI/DATIP/DATO/DATOB counters, and—under the ordinary
+32K configuration—a memory monitor showing 32K words,
+`000000-177777`, last cycle/address/data, read/write counts, and an explicit
+DATIP pause between the DATIP and following DATO.
+
+
+## Workspace UX reconciliation
+
+The device workspace uses compact `[name]` tabs with no redundant title line.
+Tabs wrap to a second row as the admitted device set grows. `Tab` and
+`Shift-Tab` traverse forward/backward. `^O` moves the selected view into a
+detached instrument; `^O` there reattaches it. Display-only instruments receive
+all terminal rows remaining after actual chrome rather than a fixed 19-line
+body, and their terminal cursor is hidden.
+
+## Cut 11 — RK11-D / RK05 operator acceptance
+
+Start the normal supervisor and select `[rk11]`:
+
+```sh
+experiments/005-pdp11-40/experiment/run.sh
+```
+
+At the supervisor:
+
+```text
+rk help
+load rk-read
+console enable
+console cont
+```
+
+`load rk-read` creates/attaches a temporary RK05 pack, seeds the addressed sector
+with known words, and loads a real PDP-11 witness at `001000`. The guest writes
+RKWC/RKBA/RKDA/RKCS and then HALTs. Leave the processor halted: the RK05/RK11
+operation continues on machine virtual time, wins NPR, and completes DMA without
+a CPU-spin or monitor shortcut.
+
+After completion:
+
+```text
+rk mem
+rk status
+```
+
+Expected memory evidence is:
+
+```text
+002000 012345
+002002 076543
+002004 000777
+002006 177000
+```
+
+The `[rk11]` panel should be READY/not ACTIVE, RKER should be clear, function
+READ visible, and READS/BYTES IN advanced. This proves guest register programming
+→ scheduled RK05 operation → NPR arbitration → 18-bit physical UNIBUS DMA →
+installed core. Installed memory size is independent of the RK11's 18-bit DMA
+capability; focused larger-memory fixtures certify successful MEX addressing,
+while DMA above installed core certifies guest-visible NXM.

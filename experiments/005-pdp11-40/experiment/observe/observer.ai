@@ -33,6 +33,10 @@ let set_enabled = (observer, enabled) {
 	return true
 }
 
+let enabled = (observer) {
+	return store.get(observer, S_ENABLED)
+}
+
 let events = (observer) {
 	return store.get(observer, S_EVENTS)
 }
@@ -42,4 +46,4 @@ let clear = (observer) {
 	return true
 }
 
-export(:new, :silent, :recording, :emit, :set_enabled, :events, :clear)
+export(:new, :silent, :recording, :emit, :set_enabled, :enabled, :events, :clear)

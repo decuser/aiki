@@ -8,9 +8,13 @@ Controlling proposal:
 proposals/active/pdp11-40-reconstruction-005.md
 ```
 
-Current state: Cut 1 is `ACTIVE`. The DEC-derived KY11-D contract and machine/console
-shell are present; focused execution and repository validation remain required before
-the cut may be marked `GATED`.
+Current state: Cuts 1–8 and the machine virtual-time/event reconciliation are
+`GATED`. Cuts 9 (KL11) and 10 (KT11-D) have complete carried-forward
+implementation/operator evidence. The workspace UX reconciliation and Cut 11
+(RK11-D/RK05) are `ACTIVE` pending the current user `make validate` repository
+gate. Cut 11 includes timed NPR DMA, BR5/vector 000220, configurable-memory/MEX
+coverage, live `[rk11]` instrumentation, and a real guest-programmed disk-read
+witness.
 
 Experiment 004 remains frozen historical evidence under
 `experiments/004-v6-emulator/`. Do not copy, import, mechanically adapt, symlink,

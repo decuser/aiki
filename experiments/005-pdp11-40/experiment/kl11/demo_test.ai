@@ -1,0 +1,21 @@
+let test = import("test")
+let number = import("number")
+let machine = import("../machine")
+let demo = import("./demo")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+test.run("KL11 live echo demo loads guest code and leaves CPU halted at console address 001000", () {
+	let m = machine.new_silent()
+	let loaded = demo.load_echo(m, machine)
+	test.equal(loaded[0], oct("001000"))
+	test.equal(loaded[1], 11)
+	let cpu = machine.cpu_status(m)
+	test.equal(cpu[1], :halted)
+	let first = machine.diagnostic_bus_cycle(m, :dati, oct("001000"), 0)
+	test.equal(first[2], oct("105737"))
+	let last = machine.diagnostic_bus_cycle(m, :dati, oct("001024"), 0)
+	test.equal(last[2], oct("000000"))
+})

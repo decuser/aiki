@@ -1,0 +1,243 @@
+package "pdp11_40_kd11_a_addressing_005"
+
+let fixed = import("machine/ffi")
+let rstore = import("store/ffi")
+let number = import("number")
+let decode = import("./decode")
+let regs = import("./registers")
+let bus_port = import("./bus_port")
+let stack_guard_mod = import("./stack_limit")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let REGISTER = 0
+let MEMORY = 1
+
+let _delta = (register, byte) {
+	if not byte {
+		return 2
+	}
+	if register >= 6 {
+		return 2
+	}
+	return 1
+}
+
+let _bus_read = (bus, address, byte, modify) {
+	if byte {
+		return bus_port.read_byte(bus, address, modify)
+	}
+	return bus_port.read_word(bus, address, modify)
+}
+
+let _operand = (kind, register, address, value, mode, access) {
+	let guard = stack_guard_mod.reference(register, mode, access, address)
+	if equal(guard, :red) {
+		return [@cpu_stack_red, address]
+	}
+	return [@operand, kind, register, address, value, guard]
+}
+
+# Returns @operand kind reg address value stack_guard. For address-only resolution, value is
+# the fixed-width zero word. Architectural register side effects occur in the
+# DEC-defined order while the address is formed.
+let _resolve = (r, bus, spec, byte, access, final_destination) {
+	let m = decode.mode(spec)
+	let g = decode.register(spec)
+	let base = rstore.get(r, g)
+	let zero = fixed.word(0)
+	if equal(m, 0) {
+		let value = rstore.get(r, g)
+		if byte {
+			value = fixed.byte_to_word(fixed.low_byte(value))
+		}
+		return _operand(REGISTER, g, base, value, m, access)
+	}
+	if equal(m, 1) {
+		if equal(access, :address) {
+			return _operand(MEMORY, g, base, zero, m, access)
+		}
+		let read_bus = bus
+		if final_destination {
+			read_bus = bus_port.destination(bus)
+		}
+		let read = _bus_read(read_bus, base, byte, equal(access, :modify))
+		if not equal(shape(read), :cpu_bus_ok) {
+			return read
+		}
+		return _operand(MEMORY, g, base, read[0], m, access)
+	}
+	if equal(m, 2) {
+		let address = base
+		rstore.set(r, g, fixed.word_add_small(base, _delta(g, byte)))
+		if equal(access, :address) {
+			return _operand(MEMORY, g, address, zero, m, access)
+		}
+		let read_bus = bus
+		if final_destination {
+			read_bus = bus_port.destination(bus)
+		}
+		let read = _bus_read(read_bus, address, byte, equal(access, :modify))
+		if not equal(shape(read), :cpu_bus_ok) {
+			return read
+		}
+		return _operand(MEMORY, g, address, read[0], m, access)
+	}
+	if equal(m, 3) {
+		let pointer = bus_port.read_word(bus, base, false)
+		if not equal(shape(pointer), :cpu_bus_ok) {
+			return pointer
+		}
+		rstore.set(r, g, fixed.word_add_small(base, 2))
+		let address = pointer[0]
+		if equal(access, :address) {
+			return _operand(MEMORY, g, address, zero, m, access)
+		}
+		let read_bus = bus
+		if final_destination {
+			read_bus = bus_port.destination(bus)
+		}
+		let read = _bus_read(read_bus, address, byte, equal(access, :modify))
+		if not equal(shape(read), :cpu_bus_ok) {
+			return read
+		}
+		return _operand(MEMORY, g, address, read[0], m, access)
+	}
+	if equal(m, 4) {
+		let address = fixed.word_sub_small(base, _delta(g, byte))
+		rstore.set(r, g, address)
+		if equal(access, :address) {
+			return _operand(MEMORY, g, address, zero, m, access)
+		}
+		let read_bus = bus
+		if final_destination {
+			read_bus = bus_port.destination(bus)
+		}
+		let read = _bus_read(read_bus, address, byte, equal(access, :modify))
+		if not equal(shape(read), :cpu_bus_ok) {
+			return read
+		}
+		return _operand(MEMORY, g, address, read[0], m, access)
+	}
+	if equal(m, 5) {
+		let pointer_address = fixed.word_sub_small(base, 2)
+		rstore.set(r, g, pointer_address)
+		let pointer = bus_port.read_word(bus, pointer_address, false)
+		if not equal(shape(pointer), :cpu_bus_ok) {
+			return pointer
+		}
+		let address = pointer[0]
+		if equal(access, :address) {
+			return _operand(MEMORY, g, address, zero, m, access)
+		}
+		let read_bus = bus
+		if final_destination {
+			read_bus = bus_port.destination(bus)
+		}
+		let read = _bus_read(read_bus, address, byte, equal(access, :modify))
+		if not equal(shape(read), :cpu_bus_ok) {
+			return read
+		}
+		return _operand(MEMORY, g, address, read[0], m, access)
+	}
+	if equal(m, 6) or equal(m, 7) {
+		let extension_address = rstore.get(r, regs.PC)
+		let extension = bus_port.read_word(bus, extension_address, false)
+		if not equal(shape(extension), :cpu_bus_ok) {
+			return extension
+		}
+		rstore.set(r, regs.PC, fixed.word_add_small(extension_address, 2))
+		# PC-relative indexing uses the PC after fetching the extension word.
+		let index_base = base
+		if equal(g, 7) {
+			index_base = rstore.get(r, regs.PC)
+		}
+		let address = fixed.word_add(index_base, extension[0])
+		if equal(m, 7) {
+			let pointer = bus_port.read_word(bus, address, false)
+			if not equal(shape(pointer), :cpu_bus_ok) {
+				return pointer
+			}
+			address = pointer[0]
+		}
+		if equal(access, :address) {
+			return _operand(MEMORY, g, address, zero, m, access)
+		}
+		let read_bus = bus
+		if final_destination {
+			read_bus = bus_port.destination(bus)
+		}
+		let read = _bus_read(read_bus, address, byte, equal(access, :modify))
+		if not equal(shape(read), :cpu_bus_ok) {
+			return read
+		}
+		return _operand(MEMORY, g, address, read[0], m, access)
+	}
+	return [@error, :kd11a_addressing, "invalid PDP-11 addressing mode"]
+}
+
+let resolve = (r, bus, spec, byte, access) {
+	return _resolve(r, bus, spec, byte, access, false)
+}
+
+let resolve_destination = (r, bus, spec, byte, access) {
+	return _resolve(r, bus, spec, byte, access, true)
+}
+
+let value = (operand) {
+	return operand[3]
+}
+
+let kind = (operand) {
+	return operand[0]
+}
+
+let register = (operand) {
+	return operand[1]
+}
+
+let address = (operand) {
+	return operand[2]
+}
+
+let stack_guard = (operand) {
+	if length(operand) < 5 {
+		return :ok
+	}
+	return operand[4]
+}
+
+let write = (r, bus, operand, byte, value, movb) {
+	if equal(kind(operand), REGISTER) {
+		if not byte {
+			regs.set_reg(r, register(operand), value)
+			return true
+		}
+		if movb {
+			regs.set_reg(r, register(operand), fixed.byte_sign_word(fixed.low_byte(value)))
+			return true
+		}
+		let old = regs.reg(r, register(operand))
+		regs.set_reg(r, register(operand), fixed.with_low_byte(old, fixed.low_byte(value)))
+		return true
+	}
+	if byte {
+		return bus_port.write_byte(bus_port.destination(bus), address(operand), value)
+	}
+	return bus_port.write_word(bus_port.destination(bus), address(operand), value)
+}
+
+export(
+	:REGISTER,
+	:MEMORY,
+	:resolve,
+	:resolve_destination,
+	:value,
+	:kind,
+	:register,
+	:address,
+	:stack_guard,
+	:write
+)

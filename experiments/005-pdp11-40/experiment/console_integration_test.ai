@@ -24,22 +24,37 @@ test.run("KY11-D LOAD ADRS reaches KD11-A and returns processor display", () {
 })
 
 
-test.run("EXAM and START stop honestly at missing later components", () {
+test.run("LOAD ADRS changes ADDRESS but preserves DATA display", () {
+	let m = machine_mod.new_silent()
+	let initial = panel.status(machine_mod.ky11_d(m))
+	test.equal(initial[3], oct("000000"))
+	test.equal(initial[4], oct("000000"))
+	test.equal(initial[2], oct("000000"))
+	machine_mod.set_switch(m, oct("001000"))
+	let switched = panel.status(machine_mod.ky11_d(m))
+	test.equal(switched[3], oct("000000"))
+	test.equal(switched[4], oct("000000"))
+	test.equal(switched[2], oct("001000"))
+	machine_mod.press(m, :load_adrs)
+	let loaded = panel.status(machine_mod.ky11_d(m))
+	test.equal(loaded[3], oct("001000"))
+	test.equal(loaded[4], oct("000000"))
+	test.equal(loaded[2], oct("001000"))
+})
+
+
+test.run("EXAM and START are integrated through KD11-A", () {
 	let m = machine_mod.new_silent()
 	machine_mod.set_switch(m, oct("1000"))
 	machine_mod.press(m, :load_adrs)
 	test.equal(machine_mod.press(m, :exam), [
-		@error,
-		:dependency,
-		:kd11_a_unibus_integration,
-		[@unibus_request, :dati, oct("1000")]
+		@console_complete,
+		:exam,
+		oct("1000"),
+		0
 	])
-	test.equal(machine_mod.press(m, :start), [
-		@error,
-		:dependency,
-		:kd11_a_execution,
-		[@cpu_request, :start, :init, oct("1000"), :clear_only]
-	])
+	# ENABLE/HALT defaults to HALT: START performs system reset but does not run.
+	test.equal(machine_mod.press(m, :start), [@cpu_control, :system_reset])
 })
 
 
@@ -54,7 +69,15 @@ test.run("observer is neutral and exposes structured device events", () {
 	test.equal(length(observer_mod.events(machine_mod.observer(silent))), 0)
 	let events = observer_mod.events(machine_mod.observer(traced))
 	test.equal(length(events) > 0, true)
-	test.equal(events[0][0], :ky11d)
+	let saw_ky = false
+	let i = 0
+	while i < length(events) {
+		if equal(events[i][0], :ky11d) {
+			saw_ky = true
+		}
+		i = i + 1
+	}
+	test.equal(saw_ky, true)
 })
 
 

@@ -1,0 +1,752 @@
+package "pdp11_40_kd11_a_processor_005"
+
+let store = import("store")
+let fixed = import("machine/ffi")
+let rstore = import("store/ffi")
+let regs = import("./registers")
+let decode = import("./decode")
+let execute = import("./execute")
+let intrinsic_fast = import("./intrinsic_fast")
+let psw = import("./psw")
+let bus_port = import("./bus_port")
+let unibus = import("../unibus/unibus")
+let stack_guard_mod = import("./stack_limit")
+let observer_mod = import("../observe/observer")
+let dec_timing = import("../timing/dec_timing")
+
+let S_REGS = 0
+let S_PHASE = 1
+let S_MODE = 2
+let S_TRAP = 3
+let S_OBSERVER = 4
+let S_INSTRUCTIONS = 5
+let S_TRANSITIONS = 6
+let S_TRAP_OLD_PC = 7
+let S_TRAP_OLD_PSW = 8
+let S_TRACE_ACTIVE = 9
+let S_INTERRUPT_LEVEL = 10
+let S_INTERRUPT_VECTOR = 11
+let S_FATAL_STACK = 12
+let S_POWER_EVENT = 13
+let S_GUEST_NS = 14
+let S_TIMING_KNOWN = 15
+let S_WORDS = 16
+
+let guest_ns = (cpu) {
+	return store.get(cpu, S_GUEST_NS)
+}
+
+let timing_known = (cpu) {
+	return store.get(cpu, S_TIMING_KNOWN)
+}
+
+let _record_instruction_time = (cpu, bus, ir, sequential_pc) {
+	let taken = not fixed.same(rstore.get(registers(cpu), regs.PC), sequential_pc)
+	let modeled = dec_timing.nominal(ir, taken)
+	if equal(shape(modeled), :dec_instruction_timing) {
+		let elapsed = dec_timing.ns(modeled)
+		if bus_port.management_enabled(bus) {
+			elapsed = elapsed + (dec_timing.memory_cycles(modeled) * 150)
+		}
+		store.set(cpu, S_GUEST_NS, guest_ns(cpu) + elapsed)
+		return elapsed
+	}
+	store.set(cpu, S_TIMING_KNOWN, false)
+	return modeled
+}
+
+let _emit = (cpu, kind, detail) {
+	let observer = store.get(cpu, S_OBSERVER)
+	if observer_mod.enabled(observer) {
+		observer_mod.emit(observer, [@event, :kd11a_cpu, kind, detail])
+	}
+	return true
+}
+
+let new = (observer) {
+	let cpu = store.new(S_WORDS)
+	let r = regs.new()
+	regs.clear(r)
+	store.set(cpu, S_REGS, r)
+	store.set(cpu, S_PHASE, :halted)
+	store.set(cpu, S_MODE, :halted)
+	store.set(cpu, S_TRAP, fixed.word(0))
+	store.set(cpu, S_OBSERVER, observer)
+	store.set(cpu, S_INSTRUCTIONS, 0)
+	store.set(cpu, S_TRANSITIONS, 0)
+	store.set(cpu, S_TRAP_OLD_PC, fixed.word(0))
+	store.set(cpu, S_TRAP_OLD_PSW, fixed.word(0))
+	store.set(cpu, S_TRACE_ACTIVE, false)
+	store.set(cpu, S_INTERRUPT_LEVEL, -1)
+	store.set(cpu, S_INTERRUPT_VECTOR, fixed.word(0))
+	store.set(cpu, S_FATAL_STACK, false)
+	store.set(cpu, S_POWER_EVENT, :none)
+	store.set(cpu, S_GUEST_NS, 0)
+	store.set(cpu, S_TIMING_KNOWN, true)
+	return cpu
+}
+
+let registers = (cpu) {
+	return store.get(cpu, S_REGS)
+}
+
+let phase = (cpu) {
+	return store.get(cpu, S_PHASE)
+}
+
+let mode = (cpu) {
+	return store.get(cpu, S_MODE)
+}
+
+let instructions = (cpu) {
+	return store.get(cpu, S_INSTRUCTIONS)
+}
+
+let transitions = (cpu) {
+	return store.get(cpu, S_TRANSITIONS)
+}
+
+let _phase = (cpu, next) {
+	let before = phase(cpu)
+	store.set(cpu, S_PHASE, next)
+	store.set(cpu, S_TRANSITIONS, transitions(cpu) + 1)
+	_emit(cpu, :phase, [before, next, regs.pc(registers(cpu)), regs.ir(registers(cpu))])
+	return true
+}
+
+let start = (cpu, address) {
+	let r = registers(cpu)
+	rstore.set(r, regs.PC, address)
+	store.set(cpu, S_MODE, :running)
+	store.set(cpu, S_TRACE_ACTIVE, false)
+	_phase(cpu, :fetch)
+	return [@cpu_started, address]
+}
+
+let continue_run = (cpu) {
+	store.set(cpu, S_MODE, :running)
+	store.set(cpu, S_TRACE_ACTIVE, false)
+	_phase(cpu, :fetch)
+	return [@cpu_continued, regs.pc(registers(cpu))]
+}
+
+let halt = (cpu) {
+	store.set(cpu, S_MODE, :halted)
+	_phase(cpu, :halted)
+	return [@cpu_halted, regs.pc(registers(cpu))]
+}
+
+let _schedule_trap = (cpu, vector) {
+	let r = registers(cpu)
+	store.set(cpu, S_TRAP, vector)
+	store.set(cpu, S_TRAP_OLD_PC, rstore.get(r, regs.PC))
+	store.set(cpu, S_TRAP_OLD_PSW, rstore.get(r, regs.PSW))
+	_phase(cpu, :trap_push_ps)
+	return [@cpu_trap_pending, vector]
+}
+
+let _interrupt_pending = (cpu) {
+	return store.get(cpu, S_INTERRUPT_LEVEL) >= 0
+}
+
+let _interrupt_eligible = (cpu) {
+	if not _interrupt_pending(cpu) {
+		return false
+	}
+	let current = psw.priority(regs.psw(registers(cpu)))
+	return store.get(cpu, S_INTERRUPT_LEVEL) > current
+}
+
+# Processor-side interrupt input. UNIBUS arbitration and device vector delivery
+# remain outside the CPU; this records the winning vectored request until the
+# DEC-defined instruction boundary (or WAIT) at which it becomes eligible.
+let request_interrupt = (cpu, level, vector) {
+	if level < 4 or level > 7 {
+		return [@error, :kd11a_interrupt, "interrupt level must be BR4..BR7"]
+	}
+	let prior = store.get(cpu, S_INTERRUPT_LEVEL)
+	if (prior < 0) or (level > prior) {
+		store.set(cpu, S_INTERRUPT_LEVEL, level)
+		store.set(cpu, S_INTERRUPT_VECTOR, vector)
+	}
+	_emit(cpu, :interrupt_request, [level, vector])
+	return [@cpu_interrupt_pending, level, vector]
+}
+
+# Power fail/restart is a standard KD11-A processor trap at vector 000024.
+# The external power system owns AC LO/DC LO; this is the processor-side input.
+let request_power_event = (cpu, event) {
+	if not equal(event, :fail) and not equal(event, :restore) {
+		return [@error, :kd11a_power, "power event must be :fail or :restore"]
+	}
+	store.set(cpu, S_POWER_EVENT, event)
+	_emit(cpu, :power_request, [event, execute.VECTOR_POWER])
+	return [@cpu_power_pending, event, execute.VECTOR_POWER]
+}
+
+let _accept_power_event = (cpu) {
+	let event = store.get(cpu, S_POWER_EVENT)
+	if equal(event, :none) {
+		return :none
+	}
+	store.set(cpu, S_POWER_EVENT, :none)
+	store.set(cpu, S_MODE, :running)
+	store.set(cpu, S_TRACE_ACTIVE, false)
+	_emit(cpu, :power_accept, [event, execute.VECTOR_POWER])
+	return _schedule_trap(cpu, execute.VECTOR_POWER)
+}
+
+let _accept_interrupt = (cpu) {
+	if not _interrupt_eligible(cpu) {
+		return :none
+	}
+	let level = store.get(cpu, S_INTERRUPT_LEVEL)
+	let vector = store.get(cpu, S_INTERRUPT_VECTOR)
+	store.set(cpu, S_INTERRUPT_LEVEL, -1)
+	store.set(cpu, S_INTERRUPT_VECTOR, fixed.word(0))
+	store.set(cpu, S_MODE, :running)
+	store.set(cpu, S_TRACE_ACTIVE, false)
+	_emit(cpu, :interrupt_accept, [level, vector])
+	return _schedule_trap(cpu, vector)
+}
+
+let _switch_active_stack = (cpu, bus, old_mode, new_mode) {
+	if equal(old_mode, new_mode) {
+		return true
+	}
+	let r = registers(cpu)
+	let next_sp = bus_port.switch_stack(bus, old_mode, new_mode, rstore.get(r, regs.SP))
+	if is_error(next_sp) {
+		return next_sp
+	}
+	rstore.set(r, regs.SP, next_sp)
+	return true
+}
+
+let _fatal_trap_bus = (cpu, fault) {
+	store.set(cpu, S_MODE, :fatal)
+	_phase(cpu, :fatal)
+	return [@cpu_fatal, :double_bus_error, fault]
+}
+
+let _trap_push_ps = (cpu, bus) {
+	let r = registers(cpu)
+	let old_mode = psw.current_mode(store.get(cpu, S_TRAP_OLD_PSW))
+	let switched = _switch_active_stack(cpu, bus, old_mode, :kernel)
+	if is_error(switched) {
+		return switched
+	}
+	let sp = fixed.word_sub_small(rstore.get(r, regs.SP), 2)
+	if equal(stack_guard_mod.zone(sp), :red) {
+		# Fatal stack violation creates the emergency stack at 000004 and
+		# forces the bus-error vector. The ordinary trap phases then place
+		# old PS at 000002 and old PC at 000000.
+		store.set(cpu, S_FATAL_STACK, true)
+		store.set(cpu, S_TRAP, execute.VECTOR_BUS)
+		rstore.set(r, regs.SP, fixed.word(4))
+		sp = fixed.word(2)
+	}
+	rstore.set(r, regs.SP, sp)
+	let written = bus_port.write_word(bus, sp, store.get(cpu, S_TRAP_OLD_PSW))
+	if not equal(shape(written), :cpu_bus_ok) {
+		return _fatal_trap_bus(cpu, written)
+	}
+	_phase(cpu, :trap_push_pc)
+	return [@cpu_trap_step, :push_ps, sp]
+}
+
+let _trap_push_pc = (cpu, bus) {
+	let r = registers(cpu)
+	let sp = fixed.word_sub_small(rstore.get(r, regs.SP), 2)
+	if equal(stack_guard_mod.zone(sp), :red) and not store.get(cpu, S_FATAL_STACK) {
+		# A trap itself crossed into the red zone. Restart trap stacking on
+		# the emergency stack so both old PS and old PC land at 000002/000000.
+		store.set(cpu, S_FATAL_STACK, true)
+		store.set(cpu, S_TRAP, execute.VECTOR_BUS)
+		rstore.set(r, regs.SP, fixed.word(4))
+		_phase(cpu, :trap_push_ps)
+		return [@cpu_trap_step, :fatal_stack_restart, fixed.word(4)]
+	}
+	rstore.set(r, regs.SP, sp)
+	let written = bus_port.write_word(bus, sp, store.get(cpu, S_TRAP_OLD_PC))
+	if not equal(shape(written), :cpu_bus_ok) {
+		return _fatal_trap_bus(cpu, written)
+	}
+	_phase(cpu, :trap_vector_pc)
+	return [@cpu_trap_step, :push_pc, sp]
+}
+
+let _trap_vector_pc = (cpu, bus) {
+	let r = registers(cpu)
+	let vector = store.get(cpu, S_TRAP)
+	let value = bus_port.read_word(bus, vector, false)
+	if not equal(shape(value), :cpu_bus_ok) {
+		return _fatal_trap_bus(cpu, value)
+	}
+	rstore.set(r, regs.PC, value[0])
+	_phase(cpu, :trap_vector_ps)
+	return [@cpu_trap_step, :vector_pc, vector, value[0]]
+}
+
+let _trap_vector_ps = (cpu, bus) {
+	let r = registers(cpu)
+	let vector = store.get(cpu, S_TRAP)
+	let address = fixed.word_add_small(vector, 2)
+	let value = bus_port.read_word(bus, address, false)
+	if not equal(shape(value), :cpu_bus_ok) {
+		return _fatal_trap_bus(cpu, value)
+	}
+	rstore.set(r, regs.PSW, value[0])
+	store.set(cpu, S_TRACE_ACTIVE, false)
+	store.set(cpu, S_FATAL_STACK, false)
+	_emit(cpu, :trap, [
+		vector,
+		store.get(cpu, S_TRAP_OLD_PC),
+		store.get(cpu, S_TRAP_OLD_PSW),
+		rstore.get(r, regs.PC),
+		value[0]
+	])
+	_phase(cpu, :fetch)
+	return [@cpu_trap_complete, vector]
+}
+
+# Advance exactly one architecturally visible CPU control transition. Bus cycles
+# inside a transition are real UNIBUS cycles; bus-handshake stepping is layered
+# on the same bus state machine and will not require a second CPU implementation.
+let step_state = (cpu, bus) {
+	let p = phase(cpu)
+	let r = registers(cpu)
+	if equal(p, :fatal) or equal(p, :halted) {
+		return [@cpu_stopped, p]
+	}
+	if equal(p, :waiting) {
+		let power = _accept_power_event(cpu)
+		if not equal(power, :none) {
+			return power
+		}
+		let interrupt = _accept_interrupt(cpu)
+		if not equal(interrupt, :none) {
+			return interrupt
+		}
+		return [@cpu_stopped, p]
+	}
+	if equal(p, :fetch) {
+		let power = _accept_power_event(cpu)
+		if not equal(power, :none) {
+			return power
+		}
+		let interrupt = _accept_interrupt(cpu)
+		if not equal(interrupt, :none) {
+			return interrupt
+		}
+		store.set(cpu, S_TRACE_ACTIVE, psw.t(rstore.get(r, regs.PSW)))
+		let pc = rstore.get(r, regs.PC)
+		let fetched = bus_port.fetch_word(bus, pc)
+		if not equal(shape(fetched), :cpu_bus_ok) {
+			let vector = execute.VECTOR_BUS
+			if equal(shape(fetched), :cpu_bus_fault) and equal(fetched[0], :mmu_abort) {
+				vector = execute.VECTOR_MMU
+			}
+			return _schedule_trap(cpu, vector)
+		}
+		rstore.set(r, regs.IR, fetched[0])
+		rstore.set(r, regs.PC, fixed.word_add_small(pc, 2))
+		_phase(cpu, :decode)
+		return [@cpu_fetch, pc, fetched[0]]
+	}
+	if equal(p, :decode) {
+		let k = decode.class(rstore.get(r, regs.IR))
+		_phase(cpu, :execute)
+		return [@cpu_decode, rstore.get(r, regs.IR), k]
+	}
+	if equal(p, :execute) {
+		let ir = rstore.get(r, regs.IR)
+		let traced = store.get(cpu, S_TRACE_ACTIVE)
+		let sequential_pc = rstore.get(r, regs.PC)
+		let old_psw = rstore.get(r, regs.PSW)
+		let old_mode = psw.current_mode(old_psw)
+		let result = execute.instruction(r, bus, ir)
+		store.set(cpu, S_INSTRUCTIONS, instructions(cpu) + 1)
+		_record_instruction_time(cpu, bus, ir, sequential_pc)
+		store.set(cpu, S_TRACE_ACTIVE, false)
+		if equal(shape(result), :instruction_reset) {
+			bus_port.set_init(bus, true)
+			_phase(cpu, :reset_asserted)
+			return [@cpu_reset, :asserted]
+		}
+		if equal(shape(result), :instruction_ok) {
+			let new_mode = psw.current_mode(rstore.get(r, regs.PSW))
+			let switched = _switch_active_stack(cpu, bus, old_mode, new_mode)
+			if is_error(switched) {
+				return switched
+			}
+			# RTI and RTT have DEC-specific trace behavior. RTI permits an
+			# immediately restored T bit to trap; RTT deliberately delays it
+			# through the following instruction.
+			if fixed.word_eq_number(ir, 2) and psw.t(rstore.get(r, regs.PSW)) {
+				return _schedule_trap(cpu, execute.VECTOR_BPT)
+			}
+			if not fixed.word_eq_number(ir, 6) and not fixed.word_eq_number(ir, 2) and traced {
+				return _schedule_trap(cpu, execute.VECTOR_BPT)
+			}
+			_phase(cpu, :fetch)
+			return [@cpu_instruction_complete, ir]
+		}
+		if equal(shape(result), :instruction_stack_red) {
+			rstore.set(r, regs.SP, fixed.word(4))
+			store.set(cpu, S_FATAL_STACK, true)
+			return _schedule_trap(cpu, result[0])
+		}
+		if equal(shape(result), :instruction_stack_warning) {
+			return _schedule_trap(cpu, result[0])
+		}
+		if equal(shape(result), :instruction_trap) {
+			return _schedule_trap(cpu, result[0])
+		}
+		if equal(shape(result), :instruction_mode) {
+			# A traced WAIT traps immediately rather than entering the wait
+			# loop. HALT remains halted; CONT then fetches the following word.
+			if equal(result[0], :waiting) and traced {
+				return _schedule_trap(cpu, execute.VECTOR_BPT)
+			}
+			store.set(cpu, S_MODE, result[0])
+			_phase(cpu, result[0])
+			return [@cpu_mode, result[0]]
+		}
+		return result
+	}
+	if equal(p, :reset_asserted) {
+		bus_port.set_init(bus, false)
+		_phase(cpu, :fetch)
+		return [@cpu_reset, :released]
+	}
+	if equal(p, :trap_push_ps) {
+		return _trap_push_ps(cpu, bus)
+	}
+	if equal(p, :trap_push_pc) {
+		return _trap_push_pc(cpu, bus)
+	}
+	if equal(p, :trap_vector_pc) {
+		return _trap_vector_pc(cpu, bus)
+	}
+	if equal(p, :trap_vector_ps) {
+		return _trap_vector_ps(cpu, bus)
+	}
+	return [@error, :kd11a_cpu, "invalid processor phase"]
+}
+
+# One instruction step stops at the next instruction boundary. If the
+# instruction traps, trap entry is included and the stop is at the handler's
+# fetch boundary.
+let step_instruction = (cpu, bus) {
+	if not equal(mode(cpu), :running) {
+		return [@cpu_stopped, mode(cpu)]
+	}
+	let before = instructions(cpu)
+	let guard = 0
+	while guard < 16 {
+		let result = step_state(cpu, bus)
+		if is_error(result) {
+			return result
+		}
+		if equal(mode(cpu), :halted) or equal(mode(cpu), :waiting) or equal(mode(cpu), :fatal) {
+			return result
+		}
+		if instructions(cpu) > before and equal(phase(cpu), :fetch) {
+			return [@cpu_instruction_step, instructions(cpu)]
+		}
+		guard = guard + 1
+	}
+	return [@error, :kd11a_cpu, "instruction step failed to reach boundary"]
+}
+
+# Silent FAST realization. This is not a second processor: it executes the same
+# instruction function and bus port, but collapses unobserved fetch/decode/execute
+# control bookkeeping into one loop body. Any condition that needs the explicit
+# architectural state machine falls back immediately to step_instruction().
+let _flush_fast = (cpu, instruction_delta, transition_delta) {
+	if instruction_delta > 0 {
+		store.set(cpu, S_INSTRUCTIONS, store.get(cpu, S_INSTRUCTIONS) + instruction_delta)
+	}
+	if transition_delta > 0 {
+		store.set(cpu, S_TRANSITIONS, store.get(cpu, S_TRANSITIONS) + transition_delta)
+	}
+	store.set(cpu, S_PHASE, :fetch)
+	return true
+}
+
+let _flush_fast_fetches = (bus, count, last_virtual, last_data) {
+	if count <= 0 {
+		return true
+	}
+	return bus_port.commit_fast_reads(bus, count, last_virtual, last_data)
+}
+
+let _run_fast = (cpu, bus, budget) {
+	let r = store.get(cpu, S_REGS)
+	let fast_bus = bus_port.fast(bus)
+	# Bind the admitted instruction-fetch route once for this synchronous FAST
+	# batch. Leaving the bound range yields to the explicit bus/state-machine path.
+	let fetch_word = bus_port.fast_fetcher(bus)
+	let completed = 0
+	let instruction_delta = 0
+	let transition_delta = 0
+	let fetch_delta = 0
+	let last_fetch_pc = fixed.word(0)
+	let last_fetch_data = fixed.word(0)
+	let m = store.get(cpu, S_MODE)
+	# External interrupt/power requests cannot mutate this processor during a
+	# synchronous run() call. If any are pending at admission, let the explicit
+	# state machine service them before entering the silent batch.
+	if not equal(store.get(cpu, S_PHASE), :fetch) or not equal(store.get(cpu, S_POWER_EVENT), :none) or (store.get(cpu, S_INTERRUPT_LEVEL) >= 0) {
+		return step_instruction(cpu, bus)
+	}
+	while (completed < budget) and equal(m, :running) and not bus_port.priority_pending(bus) {
+		# T can be changed by architectural execution, so trace eligibility is the
+		# one boundary condition that must still be sampled per instruction.
+		if psw.t(rstore.get(r, regs.PSW)) {
+			let committed = _flush_fast_fetches(bus, fetch_delta, last_fetch_pc, last_fetch_data)
+			if is_error(committed) {
+				return committed
+			}
+			fetch_delta = 0
+			_flush_fast(cpu, instruction_delta, transition_delta)
+			let slow_before = store.get(cpu, S_INSTRUCTIONS)
+			let slow = step_instruction(cpu, bus)
+			if is_error(slow) {
+				return slow
+			}
+			if store.get(cpu, S_INSTRUCTIONS) > slow_before {
+				completed = completed + 1
+			}
+			instruction_delta = 0
+			transition_delta = 0
+			m = store.get(cpu, S_MODE)
+		} else {
+			let pc = rstore.get(r, regs.PC)
+			let fetched = fetch_word(pc)
+			let fetched_shape = shape(fetched)
+			if equal(fetched_shape, :cpu_fast_fallback) {
+				let committed = _flush_fast_fetches(bus, fetch_delta, last_fetch_pc, last_fetch_data)
+				if is_error(committed) {
+					return committed
+				}
+				fetch_delta = 0
+				_flush_fast(cpu, instruction_delta, transition_delta)
+				let slow_before = store.get(cpu, S_INSTRUCTIONS)
+				let slow = step_instruction(cpu, bus)
+				if is_error(slow) {
+					return slow
+				}
+				if store.get(cpu, S_INSTRUCTIONS) > slow_before {
+					completed = completed + 1
+				}
+				instruction_delta = 0
+				transition_delta = 0
+				m = store.get(cpu, S_MODE)
+			} else if equal(fetched_shape, :cpu_bus_fault) or equal(fetched_shape, :error) {
+				_flush_fast(cpu, instruction_delta, transition_delta)
+				_schedule_trap(cpu, execute.VECTOR_BUS)
+				let slow = step_instruction(cpu, bus)
+				if is_error(slow) {
+					return slow
+				}
+				instruction_delta = 0
+				transition_delta = 0
+				m = store.get(cpu, S_MODE)
+			} else {
+				fetch_delta = fetch_delta + 1
+				last_fetch_pc = pc
+				last_fetch_data = fetched
+				rstore.set(r, regs.IR, fetched)
+				rstore.set(r, regs.PC, fixed.word_add_small(pc, 2))
+				let ir = fetched
+				let sequential_pc = rstore.get(r, regs.PC)
+				let result = execute.instruction_fast(r, fast_bus, ir)
+				if equal(result, :instruction_fast_fallback) {
+					result = execute.instruction(r, fast_bus, ir)
+				}
+				instruction_delta = instruction_delta + 1
+				completed = completed + 1
+				_record_instruction_time(cpu, bus, ir, sequential_pc)
+				if equal(result, :instruction_ok) or equal(shape(result), :instruction_ok) {
+					# fetch->decode->execute->fetch: preserve the certified transition count
+					# while keeping the unobserved phase/counter state local to this batch.
+					transition_delta = transition_delta + 3
+				} else {
+					# The instruction executed from an implicit :execute phase. Commit the
+					# prior normal batch and the two transitions through execute before the
+					# existing exceptional path takes ownership.
+					transition_delta = transition_delta + 2
+					_flush_fast(cpu, instruction_delta, transition_delta)
+					instruction_delta = 0
+					transition_delta = 0
+					store.set(cpu, S_PHASE, :execute)
+					if equal(shape(result), :instruction_reset) {
+						bus_port.set_init(bus, true)
+						store.set(cpu, S_PHASE, :reset_asserted)
+						store.set(cpu, S_TRANSITIONS, store.get(cpu, S_TRANSITIONS) + 1)
+					} else if equal(shape(result), :instruction_stack_red) {
+						rstore.set(r, regs.SP, fixed.word(4))
+						store.set(cpu, S_FATAL_STACK, true)
+						_schedule_trap(cpu, result[0])
+					} else if equal(shape(result), :instruction_stack_warning) or equal(shape(result), :instruction_trap) {
+						_schedule_trap(cpu, result[0])
+					} else if equal(shape(result), :instruction_mode) {
+						m = result[0]
+						store.set(cpu, S_MODE, m)
+						store.set(cpu, S_PHASE, m)
+						store.set(cpu, S_TRANSITIONS, store.get(cpu, S_TRANSITIONS) + 1)
+					} else {
+						return result
+					}
+				}
+				m = store.get(cpu, S_MODE)
+			}
+		}
+	}
+	let committed = _flush_fast_fetches(bus, fetch_delta, last_fetch_pc, last_fetch_data)
+	if is_error(committed) {
+		return committed
+	}
+	_flush_fast(cpu, instruction_delta, transition_delta)
+	return [@cpu_run, completed, m, rstore.get(r, regs.PC)]
+}
+
+# Gate-C candidate. This path is deliberately not the production run path until
+# differential parity and the permanent DEC realtime witness both pass. It may
+# commit only after the intrinsic reaches an admitted budget or HALT boundary.
+let run_intrinsic_candidate = (cpu, bus, budget) {
+	if observer_mod.enabled(store.get(cpu, S_OBSERVER)) {
+		return [@intrinsic_fallback]
+	}
+	if not equal(store.get(cpu, S_PHASE), :fetch) or not equal(store.get(cpu, S_MODE), :running) {
+		return [@intrinsic_fallback]
+	}
+	if not equal(store.get(cpu, S_POWER_EVENT), :none) or (store.get(cpu, S_INTERRUPT_LEVEL) >= 0) {
+		return [@intrinsic_fallback]
+	}
+	let r = store.get(cpu, S_REGS)
+	if psw.t(rstore.get(r, regs.PSW)) {
+		return [@intrinsic_fallback]
+	}
+	let result = intrinsic_fast.run(r, bus, budget)
+	if is_error(result) or not equal(shape(result), :intrinsic_ok) {
+		return result
+	}
+	let completed = result[0]
+	let reason = result[1]
+	let modeled_ns = result[4]
+	store.set(cpu, S_GUEST_NS, guest_ns(cpu) + modeled_ns)
+	_flush_fast(cpu, completed, completed * 3)
+	if equal(reason, intrinsic_fast.HALT) {
+		store.set(cpu, S_MODE, :halted)
+		store.set(cpu, S_PHASE, :halted)
+	}
+	return [@cpu_run, completed, store.get(cpu, S_MODE), rstore.get(r, regs.PC)]
+}
+
+let run = (cpu, bus, budget) {
+	# Observation and stepping always use the explicit transition path. Silent
+	# run mode first attempts the admitted intrinsic realization; unsupported
+	# input commits nothing and falls back to the reference Aiki FAST path.
+	if not observer_mod.enabled(store.get(cpu, S_OBSERVER)) {
+		let accelerated = run_intrinsic_candidate(cpu, bus, budget)
+		if is_error(accelerated) {
+			return accelerated
+		}
+		if equal(shape(accelerated), :cpu_run) {
+			return accelerated
+		}
+		return _run_fast(cpu, bus, budget)
+	}
+	let completed = 0
+	while completed < budget and equal(mode(cpu), :running) {
+		let before = instructions(cpu)
+		let result = step_instruction(cpu, bus)
+		if is_error(result) {
+			return result
+		}
+		if instructions(cpu) > before {
+			completed = completed + 1
+		}
+	}
+	return [@cpu_run, completed, mode(cpu), regs.pc(registers(cpu))]
+}
+
+# Timed FAST entry used by the machine event scheduler. The admitted intrinsic
+# is bounded conservatively by its longest supported instruction timing, so it
+# cannot run past the next device horizon. If the remaining horizon is shorter
+# than one admitted instruction, execute exactly one architectural instruction;
+# an event that becomes due during that instruction is serviced before the next.
+let run_until_time = (cpu, bus, budget, horizon_ns) {
+	if budget <= 0 {
+		return [@cpu_run, 0, mode(cpu), regs.pc(registers(cpu))]
+	}
+	if horizon_ns < 0 {
+		return [@error, :kd11a_timing, "event horizon must be non-negative"]
+	}
+	let safe_budget = truncate(horizon_ns / 2420)
+	if safe_budget > budget {
+		safe_budget = budget
+	}
+	if safe_budget > 0 and not observer_mod.enabled(store.get(cpu, S_OBSERVER)) {
+		let accelerated = run_intrinsic_candidate(cpu, bus, safe_budget)
+		if is_error(accelerated) {
+			return accelerated
+		}
+		if equal(shape(accelerated), :cpu_run) {
+			return accelerated
+		}
+	}
+	let before = instructions(cpu)
+	let result = step_instruction(cpu, bus)
+	if is_error(result) {
+		return result
+	}
+	let completed = instructions(cpu) - before
+	return [@cpu_run, completed, mode(cpu), regs.pc(registers(cpu))]
+}
+
+let status = (cpu) {
+	let r = registers(cpu)
+	return [
+		@kd11a_cpu_status,
+		phase(cpu),
+		mode(cpu),
+		rstore.get(r, regs.PC),
+		rstore.get(r, regs.IR),
+		rstore.get(r, regs.PSW),
+		rstore.get(r, regs.SP),
+		instructions(cpu),
+		transitions(cpu),
+		store.get(cpu, S_TRAP),
+		store.get(cpu, S_INTERRUPT_LEVEL),
+		store.get(cpu, S_INTERRUPT_VECTOR),
+		store.get(cpu, S_POWER_EVENT),
+		guest_ns(cpu),
+		timing_known(cpu)
+	]
+}
+
+export(
+	:new,
+	:registers,
+	:phase,
+	:mode,
+	:instructions,
+	:transitions,
+	:guest_ns,
+	:timing_known,
+	:start,
+	:continue_run,
+	:halt,
+	:request_interrupt,
+	:request_power_event,
+	:step_state,
+	:step_instruction,
+	:run_intrinsic_candidate,
+	:run,
+	:run_until_time,
+	:status
+)

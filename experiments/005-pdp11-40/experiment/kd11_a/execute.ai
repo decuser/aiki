@@ -1,0 +1,733 @@
+package "pdp11_40_kd11_a_execute_005"
+
+let fixed = import("machine/ffi")
+let rstore = import("store/ffi")
+let number = import("number")
+let decode = import("./decode")
+let regs = import("./registers")
+let psw = import("./psw")
+let alu = import("./alu")
+let addressing = import("./addressing")
+let bus_port = import("./bus_port")
+let stack_guard_mod = import("./stack_limit")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+# Parsed once at module load; octal constants never enter the instruction hot path.
+let O_177700 = oct("177700")
+let O_100000 = oct("100000")
+let O_000100 = oct("000100")
+let O_0050 = oct("0050")
+let O_0067 = oct("0067")
+let O_0057 = oct("0057")
+let O_000400 = oct("000400")
+let O_001000 = oct("001000")
+let O_001400 = oct("001400")
+let O_002000 = oct("002000")
+let O_002400 = oct("002400")
+let O_003000 = oct("003000")
+let O_003400 = oct("003400")
+let O_100400 = oct("100400")
+let O_101000 = oct("101000")
+let O_101400 = oct("101400")
+let O_102000 = oct("102000")
+let O_102400 = oct("102400")
+let O_103000 = oct("103000")
+let O_103400 = oct("103400")
+let O_177400 = oct("177400")
+let O_200 = oct("200")
+let O_400 = oct("400")
+let O_000000 = oct("000000")
+let O_000001 = oct("000001")
+let O_000003 = oct("000003")
+let O_000004 = oct("000004")
+let O_000005 = oct("000005")
+let O_000002 = oct("000002")
+let O_000006 = oct("000006")
+let O_000037 = oct("000037")
+let O_177740 = oct("177740")
+let O_000024 = oct("000024")
+let O_104000 = oct("104000")
+let O_104400 = oct("104400")
+let O_105000 = oct("105000")
+let O_005000 = oct("005000")
+let O_005200_WORD = oct("005200")
+let O_006400 = oct("006400")
+let O_006700 = oct("006700")
+let O_106400 = oct("106400")
+let O_177000 = oct("177000")
+let O_077000 = oct("077000")
+let O_006500 = oct("006500")
+let O_006600 = oct("006600")
+let O_106500 = oct("106500")
+let O_106600 = oct("106600")
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let VECTOR_BUS = w("000004")
+let VECTOR_RESERVED = w("000010")
+let VECTOR_BPT = w("000014")
+let VECTOR_IOT = w("000020")
+let VECTOR_POWER = w("000024")
+let VECTOR_EMT = w("000030")
+let VECTOR_TRAP = w("000034")
+let VECTOR_MMU = w("000250")
+
+let _fault = (value) {
+	return equal(shape(value), :cpu_bus_fault)
+}
+
+let _bus_vector = (value) {
+	if equal(shape(value), :cpu_bus_fault) and equal(value[0], :mmu_abort) {
+		return VECTOR_MMU
+	}
+	return VECTOR_BUS
+}
+
+let _bus_trap = (value) {
+	if equal(shape(value), :cpu_stack_red) {
+		return [@instruction_stack_red, VECTOR_BUS, value]
+	}
+	if _fault(value) {
+		return [@instruction_trap, _bus_vector(value), value]
+	}
+	if is_error(value) {
+		return value
+	}
+	return :none
+}
+
+let _write = (r, bus, operand, byte, value, movb) {
+	let result = addressing.write(r, bus, operand, byte, value, movb)
+	if _fault(result) {
+		return [@instruction_trap, _bus_vector(result), result]
+	}
+	if is_error(result) {
+		return result
+	}
+	if equal(addressing.stack_guard(operand), :yellow) {
+		return [@instruction_stack_warning, VECTOR_BUS]
+	}
+	return [@instruction_ok]
+}
+
+let _double = (r, bus, ir) {
+	let byte = decode.is_byte(ir)
+	let major = decode.major(ir)
+	let src = addressing.resolve(r, bus, decode.source_spec(ir), byte, :read)
+	let bad = _bus_trap(src)
+	if not equal(bad, :none) {
+		return bad
+	}
+	let access = :modify
+	if equal(major, 1) or equal(major, 9) {
+		access = :address
+	}
+	if equal(major, 2) or equal(major, 3) or equal(major, 10) or equal(major, 11) {
+		access = :read
+	}
+	let dst = addressing.resolve_destination(r, bus, decode.destination_spec(ir), byte, access)
+	bad = _bus_trap(dst)
+	if not equal(bad, :none) {
+		return bad
+	}
+	let p = rstore.get(r, regs.PSW)
+	let result = :none
+	if equal(major, 1) or equal(major, 9) {
+		result = alu.mov(p, addressing.value(src), byte)
+	}
+	if equal(major, 2) or equal(major, 10) {
+		result = alu.cmp(p, addressing.value(src), addressing.value(dst), byte)
+	}
+	if equal(major, 3) or equal(major, 11) {
+		result = alu.bit(p, addressing.value(src), addressing.value(dst), byte)
+	}
+	if equal(major, 4) or equal(major, 12) {
+		result = alu.bic(p, addressing.value(src), addressing.value(dst), byte)
+	}
+	if equal(major, 5) or equal(major, 13) {
+		result = alu.bis(p, addressing.value(src), addressing.value(dst), byte)
+	}
+	if equal(major, 6) {
+		result = alu.add(p, addressing.value(src), addressing.value(dst))
+	}
+	if equal(major, 14) {
+		result = alu.sub(p, addressing.value(src), addressing.value(dst))
+	}
+	if equal(result, :none) {
+		return [@instruction_trap, VECTOR_RESERVED, ir]
+	}
+	rstore.set(r, regs.PSW, result[1])
+	if result[2] {
+		return _write(r, bus, dst, byte, result[0], equal(major, 9))
+	}
+	return [@instruction_ok]
+}
+
+let _single = (r, bus, ir) {
+	let byte = decode.is_byte(ir)
+	let base = fixed.word_mask(ir, O_177700)
+	if byte {
+		base = base - O_100000
+	}
+	let opcode = base / O_000100 |> truncate()
+	let access = :modify
+	if equal(opcode, O_0050) or equal(opcode, O_0067) {
+		access = :address
+	}
+	if equal(opcode, O_0057) {
+		access = :read
+	}
+	let dst = addressing.resolve_destination(r, bus, decode.destination_spec(ir), byte, access)
+	let bad = _bus_trap(dst)
+	if not equal(bad, :none) {
+		return bad
+	}
+	let result = alu.single(rstore.get(r, regs.PSW), opcode, addressing.value(dst), byte)
+	if is_error(result) {
+		return result
+	}
+	rstore.set(r, regs.PSW, result[1])
+	if result[2] {
+		return _write(r, bus, dst, byte, result[0], false)
+	}
+	return [@instruction_ok]
+}
+
+let _branch_condition = (p, base) {
+	if equal(base, O_000400) {
+		return true
+	}
+	if equal(base, O_001000) {
+		return not psw.z(p)
+	}
+	if equal(base, O_001400) {
+		return psw.z(p)
+	}
+	if equal(base, O_002000) {
+		return equal(psw.n(p), psw.v(p))
+	}
+	if equal(base, O_002400) {
+		return not equal(psw.n(p), psw.v(p))
+	}
+	if equal(base, O_003000) {
+		return (not psw.z(p)) and equal(psw.n(p), psw.v(p))
+	}
+	if equal(base, O_003400) {
+		return psw.z(p) or not equal(psw.n(p), psw.v(p))
+	}
+	if equal(base, O_100000) {
+		return not psw.n(p)
+	}
+	if equal(base, O_100400) {
+		return psw.n(p)
+	}
+	if equal(base, O_101000) {
+		return (not psw.c(p)) and (not psw.z(p))
+	}
+	if equal(base, O_101400) {
+		return psw.c(p) or psw.z(p)
+	}
+	if equal(base, O_102000) {
+		return not psw.v(p)
+	}
+	if equal(base, O_102400) {
+		return psw.v(p)
+	}
+	if equal(base, O_103000) {
+		return not psw.c(p)
+	}
+	if equal(base, O_103400) {
+		return psw.c(p)
+	}
+	return false
+}
+
+let _branch = (r, ir) {
+	let base = fixed.word_mask(ir, O_177400)
+	if not _branch_condition(rstore.get(r, regs.PSW), base) {
+		return [@instruction_ok]
+	}
+	let offset = decode.low8(ir)
+	if offset >= O_200 {
+		offset = offset - O_400
+	}
+	rstore.set(r, regs.PC, fixed.word_add_small(rstore.get(r, regs.PC), offset * 2))
+	return [@instruction_ok]
+}
+
+let _jmp = (r, bus, ir) {
+	let spec = decode.destination_spec(ir)
+	if equal(decode.mode(spec), 0) {
+		return [@instruction_trap, VECTOR_RESERVED, ir]
+	}
+	let dst = addressing.resolve(r, bus, spec, false, :address)
+	let bad = _bus_trap(dst)
+	if not equal(bad, :none) {
+		return bad
+	}
+	rstore.set(r, regs.PC, addressing.address(dst))
+	if equal(addressing.stack_guard(dst), :yellow) {
+		return [@instruction_stack_warning, VECTOR_BUS]
+	}
+	return [@instruction_ok]
+}
+
+let _push = (r, bus, value) {
+	let sp = fixed.word_sub_small(rstore.get(r, regs.SP), 2)
+	let zone = stack_guard_mod.zone(sp)
+	if equal(zone, :red) {
+		return [@instruction_stack_red, VECTOR_BUS, sp]
+	}
+	rstore.set(r, regs.SP, sp)
+	let written = bus_port.write_word(bus, sp, value)
+	if _fault(written) {
+		return [@instruction_trap, _bus_vector(written), written]
+	}
+	if is_error(written) {
+		return written
+	}
+	if equal(zone, :yellow) {
+		return [@push_warning, sp]
+	}
+	return [@instruction_ok]
+}
+
+let _pop = (r, bus) {
+	let sp = rstore.get(r, regs.SP)
+	let read = bus_port.read_word(bus, sp, false)
+	if _fault(read) {
+		return [@instruction_trap, _bus_vector(read), read]
+	}
+	if is_error(read) {
+		return read
+	}
+	rstore.set(r, regs.SP, fixed.word_add_small(sp, 2))
+	return [@pop, read[0]]
+}
+
+let _jsr = (r, bus, ir) {
+	let spec = decode.destination_spec(ir)
+	if equal(decode.mode(spec), 0) {
+		return [@instruction_trap, VECTOR_RESERVED, ir]
+	}
+	let dst = addressing.resolve(r, bus, spec, false, :address)
+	let bad = _bus_trap(dst)
+	if not equal(bad, :none) {
+		return bad
+	}
+	let link = fixed.word_field(ir, 6, 3)
+	let saved = regs.reg(r, link)
+	let pushed = _push(r, bus, saved)
+	if equal(shape(pushed), :instruction_stack_red) or equal(shape(pushed), :instruction_trap) or is_error(pushed) {
+		return pushed
+	}
+	regs.set_reg(r, link, rstore.get(r, regs.PC))
+	rstore.set(r, regs.PC, addressing.address(dst))
+	if equal(shape(pushed), :push_warning) or equal(addressing.stack_guard(dst), :yellow) {
+		return [@instruction_stack_warning, VECTOR_BUS]
+	}
+	return [@instruction_ok]
+}
+
+let _rts = (r, bus, ir) {
+	let link = fixed.word_field(ir, 0, 3)
+	let next_pc = regs.reg(r, link)
+	let popped = _pop(r, bus)
+	if not equal(shape(popped), :pop) {
+		return popped
+	}
+	rstore.set(r, regs.PC, next_pc)
+	regs.set_reg(r, link, popped[0])
+	return [@instruction_ok]
+}
+
+let _sob = (r, ir) {
+	let g = fixed.word_field(ir, 6, 3)
+	let value = fixed.word_sub_small(rstore.get(r, g), 1)
+	rstore.set(r, g, value)
+	if not fixed.word_zero(value) {
+		let offset = fixed.word_field(ir, 0, 6)
+		rstore.set(r, regs.PC, fixed.word_sub_small(rstore.get(r, regs.PC), offset * 2))
+	}
+	return [@instruction_ok]
+}
+
+let _xor = (r, bus, ir) {
+	let g = fixed.word_field(ir, 6, 3)
+	let dst = addressing.resolve_destination(r, bus, decode.destination_spec(ir), false, :modify)
+	let bad = _bus_trap(dst)
+	if not equal(bad, :none) {
+		return bad
+	}
+	let result = alu.xor(rstore.get(r, regs.PSW), rstore.get(r, g), addressing.value(dst))
+	rstore.set(r, regs.PSW, result[1])
+	return _write(r, bus, dst, false, result[0], false)
+}
+
+let _swab = (r, bus, ir) {
+	let dst = addressing.resolve_destination(r, bus, decode.destination_spec(ir), false, :modify)
+	let bad = _bus_trap(dst)
+	if not equal(bad, :none) {
+		return bad
+	}
+	let result = alu.swab(rstore.get(r, regs.PSW), addressing.value(dst))
+	rstore.set(r, regs.PSW, result[1])
+	return _write(r, bus, dst, false, result[0], false)
+}
+
+let _mark = (r, bus, ir) {
+	let count = fixed.word_field(ir, 0, 6)
+	rstore.set(r, regs.SP, fixed.word_add_small(rstore.get(r, regs.SP), count * 2))
+	rstore.set(r, regs.PC, regs.reg(r, regs.R5))
+	let popped = _pop(r, bus)
+	if not equal(shape(popped), :pop) {
+		return popped
+	}
+	regs.set_reg(r, regs.R5, popped[0])
+	return [@instruction_ok]
+}
+
+let _cc = (r, ir) {
+	let bits = fixed.word_field(ir, 0, 4)
+	let setting = fixed.word_bit(ir, 4)
+	let p = rstore.get(r, regs.PSW)
+	let i = 0
+	let divisor = 1
+	while i < 4 {
+		let selected = not equal(
+			(bits / divisor |> truncate()) - ((bits / (divisor * 2) |> truncate()) * 2),
+			0
+		)
+		if selected {
+			p = psw.set_flag(p, i, setting)
+		}
+		divisor = divisor * 2
+		i = i + 1
+	}
+	rstore.set(r, regs.PSW, p)
+	return [@instruction_ok]
+}
+
+let _spl = (r, ir) {
+	let level = fixed.word_field(ir, 0, 3)
+	rstore.set(r, regs.PSW, psw.set_priority(rstore.get(r, regs.PSW), level))
+	return [@instruction_ok]
+}
+
+let _set_nz_clear_v = (r, value) {
+	let p = psw.set_nz_word(rstore.get(r, regs.PSW), value)
+	p = fixed.word_set_bit(p, psw.V, false)
+	rstore.set(r, regs.PSW, p)
+	return true
+}
+
+let _mfpi = (r, bus, ir) {
+	let spec = decode.destination_spec(ir)
+	let current = psw.current_mode(rstore.get(r, regs.PSW))
+	let previous = psw.previous_mode(rstore.get(r, regs.PSW))
+	let value = fixed.word(0)
+	if equal(decode.mode(spec), 0) {
+		let g = decode.register(spec)
+		if equal(g, regs.SP) {
+			value = bus_port.stack_value(bus, previous, current, rstore.get(r, regs.SP))
+			if is_error(value) {
+				return value
+			}
+		} else {
+			value = rstore.get(r, g)
+		}
+	} else {
+		let operand = addressing.resolve(r, bus, spec, false, :address)
+		let bad = _bus_trap(operand)
+		if not equal(bad, :none) {
+			return bad
+		}
+		let read = bus_port.read_word(bus_port.space(bus, previous), addressing.address(operand), false)
+		if _fault(read) {
+			return [@instruction_trap, _bus_vector(read), read]
+		}
+		if is_error(read) {
+			return read
+		}
+		value = read[0]
+	}
+	let pushed = _push(r, bus, value)
+	if equal(shape(pushed), :push_warning) {
+		_set_nz_clear_v(r, value)
+		return [@instruction_stack_warning, VECTOR_BUS]
+	}
+	if not equal(shape(pushed), :instruction_ok) {
+		return pushed
+	}
+	_set_nz_clear_v(r, value)
+	return [@instruction_ok]
+}
+
+let _mtpi = (r, bus, ir) {
+	let current = psw.current_mode(rstore.get(r, regs.PSW))
+	let previous = psw.previous_mode(rstore.get(r, regs.PSW))
+	let popped = _pop(r, bus)
+	if not equal(shape(popped), :pop) {
+		return popped
+	}
+	let value = popped[0]
+	let spec = decode.destination_spec(ir)
+	if equal(decode.mode(spec), 0) {
+		let g = decode.register(spec)
+		if equal(g, regs.SP) {
+			let target = bus_port.write_stack_value(bus, previous, current, value)
+			if is_error(target) {
+				return target
+			}
+			if equal(target[0], :active) {
+				rstore.set(r, regs.SP, value)
+			}
+		} else {
+			rstore.set(r, g, value)
+		}
+	} else {
+		let operand = addressing.resolve(r, bus, spec, false, :address)
+		let bad = _bus_trap(operand)
+		if not equal(bad, :none) {
+			return bad
+		}
+		let written = bus_port.write_word(
+			bus_port.destination(bus_port.space(bus, previous)),
+			addressing.address(operand),
+			value
+		)
+		if _fault(written) {
+			return [@instruction_trap, _bus_vector(written), written]
+		}
+		if is_error(written) {
+			return written
+		}
+	}
+	_set_nz_clear_v(r, value)
+	return [@instruction_ok]
+}
+
+let _option = (r, bus, ir) {
+	let base = fixed.word_mask(ir, O_177700)
+	if equal(base, O_006500) or equal(base, O_106500) {
+		return _mfpi(r, bus, ir)
+	}
+	if equal(base, O_006600) or equal(base, O_106600) {
+		return _mtpi(r, bus, ir)
+	}
+	return [@instruction_trap, VECTOR_RESERVED, ir]
+}
+
+let _misc = (r, bus, ir) {
+	let user = equal(psw.current_mode(rstore.get(r, regs.PSW)), :user)
+	if fixed.word_eq_number(ir, O_000000) {
+		if user {
+			return [@instruction_trap, VECTOR_RESERVED, ir]
+		}
+		return [@instruction_mode, :halted]
+	}
+	if fixed.word_eq_number(ir, O_000001) {
+		return [@instruction_mode, :waiting]
+	}
+	if fixed.word_eq_number(ir, O_000003) {
+		return [@instruction_trap, VECTOR_BPT, ir]
+	}
+	if fixed.word_eq_number(ir, O_000004) {
+		return [@instruction_trap, VECTOR_IOT, ir]
+	}
+	if fixed.word_eq_number(ir, O_000005) {
+		if user {
+			return [@instruction_ok]
+		}
+		return [@instruction_reset]
+	}
+	if fixed.word_eq_number(ir, O_000002) or fixed.word_eq_number(ir, O_000006) {
+		let old_psw = rstore.get(r, regs.PSW)
+		let pc = _pop(r, bus)
+		if not equal(shape(pc), :pop) {
+			return pc
+		}
+		let p = _pop(r, bus)
+		if not equal(shape(p), :pop) {
+			return p
+		}
+		let restored = p[0]
+		# With KT11-D, User RTI/RTT may restore CC and T only. Priority,
+		# previous mode, and current mode remain protected from the user.
+		if user {
+			restored = fixed.word_or(
+				fixed.word_and(old_psw, fixed.word(O_177740)),
+				fixed.word_and(restored, fixed.word(O_000037))
+			)
+		}
+		rstore.set(r, regs.PC, pc[0])
+		rstore.set(r, regs.PSW, restored)
+		return [@instruction_ok]
+	}
+	if fixed.word_ge_number(ir, O_104000) and not fixed.word_ge_number(ir, O_104400) {
+		return [@instruction_trap, VECTOR_EMT, ir]
+	}
+	if fixed.word_ge_number(ir, O_104400) and not fixed.word_ge_number(ir, O_105000) {
+		return [@instruction_trap, VECTOR_TRAP, ir]
+	}
+	return [@instruction_trap, VECTOR_RESERVED, ir]
+}
+
+# Silent FAST realization for instruction forms whose architectural effects are
+# entirely inside the register file. This is a derived path over the same ALU
+# semantics: no memory operand, stack guard, or bus boundary is being hidden.
+# Any form outside this admitted subset returns :instruction_fast_fallback.
+let _single_register_fast = (r, ir, major) {
+	let base10 = fixed.word_mask(ir, O_177700)
+	let byte = false
+	if equal(major, 0) {
+		if not (((base10 >= O_005000) and (base10 < O_006400)) or equal(base10, O_006700)) {
+			return :instruction_fast_fallback
+		}
+	} else if equal(major, 8) {
+		if not ((base10 >= O_105000) and (base10 < O_106400)) {
+			return :instruction_fast_fallback
+		}
+		byte = true
+		base10 = base10 - O_100000
+	} else {
+		return :instruction_fast_fallback
+	}
+	let spec = fixed.word_field(ir, 0, 6)
+	# Mode 0 occupies specifiers 0..7. Every other mode retains the explicit
+	# addressing resolver because it may have bus or stack-visible effects.
+	if spec >= 8 {
+		return :instruction_fast_fallback
+	}
+	let opcode = base10 / O_000100 |> truncate()
+	let old = rstore.get(r, spec)
+	let result = alu.single(rstore.get(r, regs.PSW), opcode, old, byte)
+	if is_error(result) {
+		return result
+	}
+	rstore.set(r, regs.PSW, result[1])
+	if result[2] {
+		if byte {
+			rstore.set(r, spec, fixed.with_low_byte(old, fixed.low_byte(result[0])))
+		} else {
+			rstore.set(r, spec, result[0])
+		}
+	}
+	return :instruction_ok
+}
+
+let _sob_fast = (r, ir) {
+	let g = fixed.word_field(ir, 6, 3)
+	let value = fixed.word_sub_small(rstore.get(r, g), 1)
+	rstore.set(r, g, value)
+	if not fixed.word_zero(value) {
+		let offset = fixed.word_field(ir, 0, 6)
+		rstore.set(r, regs.PC, fixed.word_sub_small(rstore.get(r, regs.PC), offset * 2))
+	}
+	return :instruction_ok
+}
+
+let instruction_fast = (r, bus, ir) {
+	let major = fixed.word_field(ir, 12, 4)
+	if equal(major, 7) and equal(fixed.word_mask(ir, O_177000), O_077000) {
+		# SOB is intrinsically register-only. Keep the exact architectural update
+		# in the fixed-width register domain without an intermediate result object.
+		let g = fixed.word_field(ir, 6, 3)
+		let value = fixed.word_sub_small(rstore.get(r, g), 1)
+		rstore.set(r, g, value)
+		if not fixed.word_zero(value) {
+			let offset = fixed.word_field(ir, 0, 6)
+			rstore.set(r, regs.PC, fixed.word_sub_small(rstore.get(r, regs.PC), offset * 2))
+		}
+		return :instruction_ok
+	}
+	if equal(major, 0) or equal(major, 8) {
+		let base10 = fixed.word_mask(ir, O_177700)
+		let spec = fixed.word_field(ir, 0, 6)
+		if spec < 8 and equal(base10, O_005200_WORD) {
+			let old = rstore.get(r, spec)
+			let value = fixed.word_add_small(old, 1)
+			let p = rstore.get(r, regs.PSW)
+			p = fixed.word_set_bit(p, psw.N, fixed.word_sign(value))
+			p = fixed.word_set_bit(p, psw.Z, fixed.word_zero(value))
+			p = fixed.word_set_bit(p, psw.V, fixed.word_eq_number(value, O_100000))
+			rstore.set(r, regs.PSW, p)
+			rstore.set(r, spec, value)
+			return :instruction_ok
+		}
+		let result = _single_register_fast(r, ir, major)
+		if not equal(result, :instruction_fast_fallback) {
+			return result
+		}
+	}
+	return :instruction_fast_fallback
+}
+
+let instruction = (r, bus, ir) {
+	let k = decode.class(ir)
+	match k {
+		1 {
+			return _double(r, bus, ir)
+		}
+		2 {
+			return _single(r, bus, ir)
+		}
+		3 {
+			return _branch(r, ir)
+		}
+		4 {
+			return _jmp(r, bus, ir)
+		}
+		5 {
+			return _jsr(r, bus, ir)
+		}
+		6 {
+			return _rts(r, bus, ir)
+		}
+		7 {
+			return _sob(r, ir)
+		}
+		8 {
+			return _xor(r, bus, ir)
+		}
+		9 {
+			return _swab(r, bus, ir)
+		}
+		10 {
+			return _mark(r, bus, ir)
+		}
+		12 {
+			return _cc(r, ir)
+		}
+		14 {
+			return _spl(r, ir)
+		}
+		13 {
+			return _option(r, bus, ir)
+		}
+		11 {
+			return _misc(r, bus, ir)
+		}
+		_ {
+			return [@instruction_trap, VECTOR_RESERVED, ir]
+		}
+	}
+}
+
+export(
+	:VECTOR_BUS,
+	:VECTOR_RESERVED,
+	:VECTOR_BPT,
+	:VECTOR_IOT,
+	:VECTOR_POWER,
+	:VECTOR_EMT,
+	:VECTOR_TRAP,
+	:VECTOR_MMU,
+	:instruction_fast,
+	:instruction
+)

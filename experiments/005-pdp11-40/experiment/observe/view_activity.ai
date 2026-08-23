@@ -1,0 +1,32 @@
+package "pdp11_40_view_activity_005"
+
+let _contains = (items, item) {
+	let i = 0
+	while i < length(items) {
+		if equal(items[i], item) {
+			return true
+		}
+		i = i + 1
+	}
+	return false
+}
+
+let initial = (kinds) {
+	if empty(kinds) {
+		return []
+	}
+	return [kinds[0]]
+}
+
+let activate = (subscribed, kind) {
+	if not _contains(subscribed, kind) {
+		return [@error, :view_subscription, "view is not part of this client workspace"]
+	}
+	return [kind]
+}
+
+let active = (active_kinds, kind) {
+	return _contains(active_kinds, kind)
+}
+
+export(:initial, :activate, :active)

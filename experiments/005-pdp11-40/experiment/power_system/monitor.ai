@@ -1,0 +1,17 @@
+package "pdp11_40_power_system_monitor_005"
+
+let power_mod = import("./power")
+let inst = import("../observe/instruments")
+
+let render = (power) {
+	let s = power_mod.status(power)
+	let text = "861 / H742  POWER SYSTEM\n\n"
+	text = text + "| " + inst.selected(s[1], :off) + " OFF  "
+	text = text + inst.selected(s[1], :power) + " ON  "
+	text = text + inst.selected(s[1], :lock) + " LOCK |\n\n"
+	text = text + "LOGIC " + inst.lamp(s[4]) + "   AC LO " + inst.lamp(s[2]) + "   DC LO " + inst.lamp(s[3]) + "\n\n"
+	text = text + "PHASE " + to_str(s[0]) + "   TRANSITIONS " + inst.oct(s[5], 6) + "\n"
+	return text
+}
+
+export(:render)

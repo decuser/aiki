@@ -1,0 +1,59 @@
+package "pdp11_40_power_system_005"
+
+let store = import("store")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+
+let S_STATE = 0
+let S_OBSERVER = 1
+let S_TRANSITIONS = 2
+let S_WORDS = 3
+
+let new = (observer) {
+	let power = store.new(S_WORDS)
+	# Existing Experiment 005 operator startup is powered; the physical OFF
+	# path is nevertheless explicit and testable through the front-panel switch.
+	store.set(power, S_STATE, sm.new_on())
+	store.set(power, S_OBSERVER, observer)
+	store.set(power, S_TRANSITIONS, 0)
+	return power
+}
+
+let state = (power) {
+	return store.get(power, S_STATE)
+}
+
+let _step = (power, event) {
+	let before = state(power)
+	let t = sm.transition(before, event)
+	store.set(power, S_STATE, t[0])
+	store.set(power, S_TRANSITIONS, store.get(power, S_TRANSITIONS) + 1)
+	let observer = store.get(power, S_OBSERVER)
+	if observer_mod.enabled(observer) {
+		observer_mod.emit(observer, [@event, :power_system, :transition, [event, before, t[0], t[1]]])
+	}
+	return [@power_transition, t[1], t[2]]
+}
+
+let set_switch = (power, position) {
+	return _step(power, [@switch, position])
+}
+
+let advance = (power) {
+	return _step(power, [@advance])
+}
+
+let status = (power) {
+	let s = state(power)
+	return [
+		@power_status,
+		sm.phase(s),
+		sm.switch_position(s),
+		sm.ac_lo(s),
+		sm.dc_lo(s),
+		sm.logic_power(s),
+		store.get(power, S_TRANSITIONS)
+	]
+}
+
+export(:new, :state, :set_switch, :advance, :status)

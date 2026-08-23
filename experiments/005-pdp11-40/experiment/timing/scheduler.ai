@@ -1,0 +1,106 @@
+package "pdp11_40_timing_scheduler_005"
+
+let store = import("store")
+
+let S_NOW = 0
+let S_EVENTS = 1
+let S_SERIAL = 2
+let S_WORDS = 3
+
+let new = () {
+	let s = store.new(S_WORDS)
+	store.set(s, S_NOW, 0)
+	store.set(s, S_EVENTS, [])
+	store.set(s, S_SERIAL, 0)
+	return s
+}
+
+let now = (s) {
+	return store.get(s, S_NOW)
+}
+
+let _insert = (events, event) {
+	let out = []
+	let inserted = false
+	let i = 0
+	while i < length(events) {
+		if not inserted and event[0] < events[i][0] {
+			out = append(out, event)
+			inserted = true
+		}
+		out = append(out, events[i])
+		i = i + 1
+	}
+	if not inserted {
+		out = append(out, event)
+	}
+	return out
+}
+
+let schedule_at = (s, due_ns, owner, kind) {
+	if due_ns < now(s) or not equal(due_ns, truncate(due_ns)) {
+		return [
+			@error,
+			:timing_scheduler,
+			"event deadline must be an integer at or after current virtual time"
+		]
+	}
+	let serial = store.get(s, S_SERIAL) + 1
+	store.set(s, S_SERIAL, serial)
+	let event = [@scheduled_event, due_ns, serial, owner, kind]
+	store.set(s, S_EVENTS, _insert(store.get(s, S_EVENTS), event))
+	return event
+}
+
+let next_due = (s) {
+	let events = store.get(s, S_EVENTS)
+	if equal(length(events), 0) {
+		return :none
+	}
+	return events[0][0]
+}
+
+let advance = (s, elapsed_ns) {
+	if elapsed_ns < 0 or not equal(elapsed_ns, truncate(elapsed_ns)) {
+		return [@error, :timing_scheduler, "elapsed virtual time must be a non-negative integer"]
+	}
+	store.set(s, S_NOW, now(s) + elapsed_ns)
+	return now(s)
+}
+
+let take_due = (s) {
+	let events = store.get(s, S_EVENTS)
+	let due = []
+	let pending = []
+	let i = 0
+	while i < length(events) {
+		if events[i][0] <= now(s) {
+			due = append(due, events[i])
+		} else {
+			pending = append(pending, events[i])
+		}
+		i = i + 1
+	}
+	store.set(s, S_EVENTS, pending)
+	return due
+}
+
+let cancel_owner = (s, owner) {
+	let events = store.get(s, S_EVENTS)
+	let kept = []
+	let i = 0
+	while i < length(events) {
+		if not equal(events[i][2], owner) {
+			kept = append(kept, events[i])
+		}
+		i = i + 1
+	}
+	store.set(s, S_EVENTS, kept)
+	return true
+}
+
+let status = (s) {
+	return [@timing_scheduler_status, now(s), next_due(s), length(store.get(s, S_EVENTS))]
+}
+
+export(:new, :now, :schedule_at, :next_due, :advance, :take_due, :cancel_owner, :status)

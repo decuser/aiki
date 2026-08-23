@@ -4,6 +4,7 @@ let io = import("io")
 let net = import("net")
 let store = import("store")
 let time = import("time")
+let activity = import("./view_activity")
 
 let C_KINDS = 0
 let C_TEXT = 1
@@ -11,7 +12,8 @@ let C_VERSION = 2
 let C_ALIVE = 3
 let C_ENDPOINT = 4
 let C_NOTICE = 5
-let C_WORDS = 6
+let C_ACTIVE = 6
+let C_WORDS = 7
 
 let _acceptor = (listener, accepted) {
 	let io = import("io")
@@ -113,6 +115,7 @@ let attach = (hello, endpoint, kinds) {
 	store.set(client, C_ALIVE, true)
 	store.set(client, C_ENDPOINT, endpoint)
 	store.set(client, C_NOTICE, "")
+	store.set(client, C_ACTIVE, activity.initial(kinds))
 	spawn(_writer, client)
 	return client
 }
@@ -124,6 +127,24 @@ let start_reader = (client, command_channel) {
 
 let kinds = (client) {
 	return store.get(client, C_KINDS)
+}
+
+let active_kinds = (client) {
+	return store.get(client, C_ACTIVE)
+}
+
+# A workspace client has exactly one foreground view. Detached clients also have
+# exactly one active view by construction. Background tabs remain subscribed
+# names only and do not cause server-side rendering.
+let set_active = (client, kind) {
+	let next = activity.activate(kinds(client), kind)
+	if is_error(next) {
+		return next
+	}
+	store.set(client, C_ACTIVE, next)
+	# Force the writer to receive a fresh snapshot for the newly foregrounded view.
+	store.set(client, C_TEXT, "")
+	return true
 }
 
 let notice = (client) {
@@ -169,6 +190,8 @@ export(
 	:attach,
 	:start_reader,
 	:kinds,
+	:active_kinds,
+	:set_active,
 	:notice,
 	:set_notice,
 	:alive,

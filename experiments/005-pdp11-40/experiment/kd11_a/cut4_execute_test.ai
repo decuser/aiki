@@ -1,0 +1,124 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let regs = import("./registers")
+let psw = import("./psw")
+let decode = import("./decode")
+let execute = import("./execute")
+let machine_mod = import("../machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let samew = (a, text) {
+	return fixed.same(a, w(text))
+}
+
+let setup = () {
+	return [machine_mod.new_silent(), regs.new()]
+}
+
+test.run("register MOV executes without UNIBUS operand cycle", () {
+	let x = setup()
+	let r = x[1]
+	regs.set_reg(r, 0, w("012345"))
+	let result = execute.instruction(r, machine_mod.unibus(x[0]), w("010001"))
+	test.equal(shape(result), :instruction_ok)
+	test.equal(samew(regs.reg(r, 1), "012345"), true)
+})
+
+
+test.run("memory source MOV reads through attached core", () {
+	let x = setup()
+	let m = x[0]
+	let r = x[1]
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001000"), oct("076543"))
+	regs.set_reg(r, 0, w("001000"))
+	let result = execute.instruction(r, machine_mod.unibus(m), w("011001"))
+	test.equal(shape(result), :instruction_ok)
+	test.equal(samew(regs.reg(r, 1), "076543"), true)
+})
+
+
+test.run("memory destination ADD uses DATIP then DATO", () {
+	let x = setup()
+	let m = x[0]
+	let r = x[1]
+	machine_mod.diagnostic_bus_cycle(m, :dato, oct("001000"), oct("000002"))
+	regs.set_reg(r, 0, w("000003"))
+	regs.set_reg(r, 1, w("001000"))
+	let result = execute.instruction(r, machine_mod.unibus(m), w("060011"))
+	test.equal(shape(result), :instruction_ok)
+	let read = machine_mod.diagnostic_bus_cycle(m, :dati, oct("001000"), 0)
+	test.equal(read[2], oct("000005"))
+})
+
+
+test.run("branch offset is relative to post-fetch PC", () {
+	let x = setup()
+	let r = x[1]
+	regs.set_pc(r, w("001002"))
+	let result = execute.instruction(r, machine_mod.unibus(x[0]), w("000401"))
+	test.equal(shape(result), :instruction_ok)
+	test.equal(samew(regs.pc(r), "001004"), true)
+})
+
+
+test.run("SOB decrements register and branches backward", () {
+	let x = setup()
+	let r = x[1]
+	regs.set_pc(r, w("001010"))
+	regs.set_reg(r, 2, w("000002"))
+	let result = execute.instruction(r, machine_mod.unibus(x[0]), w("077201"))
+	test.equal(shape(result), :instruction_ok)
+	test.equal(samew(regs.reg(r, 2), "000001"), true)
+	test.equal(samew(regs.pc(r), "001006"), true)
+})
+
+
+test.run("absent processor option opcode is reserved trap", () {
+	let x = setup()
+	let result = execute.instruction(x[1], machine_mod.unibus(x[0]), w("070000"))
+	test.equal(shape(result), :instruction_trap)
+	test.equal(fixed.same(result[0], execute.VECTOR_RESERVED), true)
+	test.equal(decode.class(w("075000")), decode.K_OPTION)
+	test.equal(decode.class(w("006500")), decode.K_OPTION)
+})
+
+
+test.run("HALT and WAIT are processor modes", () {
+	let x = setup()
+	test.equal(execute.instruction(x[1], machine_mod.unibus(x[0]), w("000000"))[0], :halted)
+	test.equal(execute.instruction(x[1], machine_mod.unibus(x[0]), w("000001"))[0], :waiting)
+})
+
+
+test.run("SPL sets PDP-11/40 processor priority", () {
+	let x = setup()
+	let m = x[0]
+	let r = x[1]
+	regs.set_psw(r, w("000017"))
+	let result = execute.instruction(r, machine_mod.unibus(m), w("000235"))
+	test.equal(shape(result), :instruction_ok)
+	test.equal(psw.priority(regs.psw(r)), 5)
+	test.equal(psw.c(regs.psw(r)), true)
+	test.equal(psw.v(regs.psw(r)), true)
+	test.equal(psw.z(regs.psw(r)), true)
+	test.equal(psw.n(regs.psw(r)), true)
+})
+
+
+test.run("illegal register-mode JMP and JSR use reserved-instruction vector 000010", () {
+	let x = setup()
+	let jump = execute.instruction(x[1], machine_mod.unibus(x[0]), w("000100"))
+	test.equal(shape(jump), :instruction_trap)
+	test.equal(fixed.same(jump[0], execute.VECTOR_RESERVED), true)
+	let jsr = execute.instruction(x[1], machine_mod.unibus(x[0]), w("004000"))
+	test.equal(shape(jsr), :instruction_trap)
+	test.equal(fixed.same(jsr[0], execute.VECTOR_RESERVED), true)
+})

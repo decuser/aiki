@@ -88,6 +88,17 @@ let transition = (state, event) {
 			}
 			return [@transition, next, [@cpu_control, :enable_halt, position]]
 		}
+		[@request_complete, observed] {
+			if not equal(observed, :console) and not equal(observed, :running) and not equal(observed, :waiting) {
+				return [
+					@transition,
+					state,
+					[@error, :kd11a, "execution state must be :console, :running, or :waiting"]
+				]
+			}
+			let next = _state(observed, enable_halt(state), adrsc(state), last_manual(state), :none)
+			return [@transition, next, true]
+		}
 		[@execution_observed, observed] {
 			if not equal(observed, :console) and not equal(observed, :running) and not equal(observed, :waiting) {
 				return [

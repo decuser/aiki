@@ -1,0 +1,81 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let regs = import("./registers")
+let psw = import("./psw")
+let decode = import("./decode")
+let alu = import("./alu")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let samew = (a, text) {
+	return fixed.same(a, w(text))
+}
+
+test.run("KD11-A register file is fixed-width", () {
+	let r = regs.new()
+	regs.set_reg(r, 0, w("177777"))
+	test.equal(samew(regs.reg(r, 0), "177777"), true)
+	regs.set_pc(r, w("001000"))
+	test.equal(samew(regs.pc(r), "001000"), true)
+})
+
+
+test.run("decoder uses PDP-11 bit fields", () {
+	let ir = w("012345")
+	test.equal(decode.class(ir), decode.K_DOUBLE)
+	test.equal(decode.source_spec(ir), oct("23"))
+	test.equal(decode.destination_spec(ir), oct("45"))
+	test.equal(decode.mode(oct("45")), 4)
+	test.equal(decode.register(oct("45")), 5)
+})
+
+
+test.run("decoder separates base KD11-A from EIS option", () {
+	test.equal(decode.class(w("070000")), decode.K_OPTION)
+	test.equal(decode.class(w("071000")), decode.K_OPTION)
+	test.equal(decode.class(w("005000")), decode.K_SINGLE)
+	test.equal(decode.class(w("077001")), decode.K_SOB)
+})
+
+
+test.run("PSW condition bits remain packed machine state", () {
+	let p = w("000000")
+	p = psw.set_flag(p, psw.C, true)
+	p = psw.set_flag(p, psw.N, true)
+	test.equal(psw.c(p), true)
+	test.equal(psw.n(p), true)
+	test.equal(fixed.number(p), oct("000011"))
+})
+
+
+test.run("ADD computes PDP word result and NZVC", () {
+	let a = alu.add(w("000000"), w("000001"), w("077777"))
+	test.equal(samew(a[0], "100000"), true)
+	test.equal(psw.n(a[1]), true)
+	test.equal(psw.v(a[1]), true)
+	test.equal(psw.c(a[1]), false)
+})
+
+
+test.run("SUB sets carry on borrow", () {
+	let a = alu.sub(w("000000"), w("000002"), w("000001"))
+	test.equal(samew(a[0], "177777"), true)
+	test.equal(psw.c(a[1]), true)
+	test.equal(psw.n(a[1]), true)
+})
+
+
+test.run("MOV preserves C and clears V", () {
+	let p = w("000003")
+	let a = alu.mov(p, w("000000"), false)
+	test.equal(psw.c(a[1]), true)
+	test.equal(psw.v(a[1]), false)
+	test.equal(psw.z(a[1]), true)
+})

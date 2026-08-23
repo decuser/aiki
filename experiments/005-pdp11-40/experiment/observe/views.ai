@@ -4,9 +4,15 @@ let str = import("string")
 let ky11d_monitor = import("../ky11_d/monitor")
 let kd11a_monitor = import("../kd11_a/monitor")
 let unibus_monitor = import("../unibus/monitor")
+let memory_monitor = import("../core_memory/monitor")
+let power_monitor = import("../power_system/monitor")
+let kw11_monitor = import("../kw11_l/monitor")
+let kl11_monitor = import("../kl11/monitor")
+let kt11_monitor = import("../kt11_d/monitor")
+let rk11_monitor = import("../rk11/monitor")
 
 let available = () {
-	return ["ky11-d", "kd11-a", "unibus"]
+	return ["ky11-d", "kd11-a", "unibus", "memory", "power", "kw11-l", "kl11", "kt11-d", "rk11"]
 }
 
 let _contains = (items, item) {
@@ -48,10 +54,31 @@ let render = (machine, machine_mod, kind) {
 			return ky11d_monitor.render(machine_mod.ky11_d(machine))
 		}
 		"kd11-a" {
-			return kd11a_monitor.render(machine_mod.kd11_a_control(machine))
+			return kd11a_monitor.render(
+				machine_mod.kd11_a_control(machine),
+				machine_mod.kd11_a_processor(machine)
+			)
 		}
 		"unibus" {
 			return unibus_monitor.render(machine_mod.unibus(machine))
+		}
+		"memory" {
+			return memory_monitor.render(machine_mod.core_memory(machine))
+		}
+		"power" {
+			return power_monitor.render(machine_mod.power_system(machine))
+		}
+		"kw11-l" {
+			return kw11_monitor.render(machine_mod.kw11_l(machine))
+		}
+		"kl11" {
+			return kl11_monitor.render(machine_mod.kl11(machine))
+		}
+		"kt11-d" {
+			return kt11_monitor.render(machine_mod.kt11_d(machine))
+		}
+		"rk11" {
+			return rk11_monitor.render(machine_mod.rk11(machine))
 		}
 		_ {
 			return "UNKNOWN VIEW " + kind + "\n"

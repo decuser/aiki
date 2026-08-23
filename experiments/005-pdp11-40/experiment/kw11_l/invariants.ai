@@ -1,0 +1,21 @@
+package "pdp11_40_kw11_l_invariants_005"
+
+let sm = import("./state_machine")
+
+let check = (s) {
+	if not equal(sm.frequency(s), 50) and not equal(sm.frequency(s), 60) {
+		return [@error, :kw11_l_invariant, "frequency must be 50 or 60 Hz"]
+	}
+	if sm.phase_numerator(s) < 0 or sm.phase_numerator(s) >= 1000000000 {
+		return [@error, :kw11_l_invariant, "fractional line phase must remain below one cycle"]
+	}
+	if sm.request_pending(s) and not sm.interrupt_enable(s) {
+		return [@error, :kw11_l_invariant, "interrupt request cannot remain pending while IE is clear"]
+	}
+	if sm.pulses(s) < 0 or sm.interrupts(s) < 0 or sm.interrupts(s) > sm.pulses(s) {
+		return [@error, :kw11_l_invariant, "pulse/interrupt counters are inconsistent"]
+	}
+	return true
+}
+
+export(:check)

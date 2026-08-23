@@ -1,0 +1,33 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let machine = import("../machine")
+let processor = import("../kd11_a/processor")
+let kt = import("./kt11_d")
+let sm = import("./state_machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let dep = (m, address, word) {
+	return machine.diagnostic_bus_cycle(m, :dato, oct(address), oct(word))
+}
+
+test.run("enabled KT11-D adds 150 ns per modeled memory cycle", () {
+	let m = machine.new_silent()
+	# MOV #000001,R0 ; HALT. The MOV timing model carries one memory cycle.
+	dep(m, "001000", "012700")
+	dep(m, "001002", "000001")
+	dep(m, "001004", "000000")
+	let mmu = machine.kt11_d(m)
+	kt.write_internal(mmu, sm.KPAR0, 0)
+	kt.write_internal(mmu, sm.KPDR0, oct("077406"))
+	kt.write_internal(mmu, sm.SR0, 1)
+	let cpu = machine.kd11_a_processor(m)
+	processor.start(cpu, fixed.word(oct("001000")))
+	let before = processor.guest_ns(cpu)
+	let stepped = machine.cpu_step_instruction(m)
+	test.equal(is_error(stepped), false)
+	test.equal(processor.guest_ns(cpu) - before, 2450)
+})

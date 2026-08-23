@@ -1,0 +1,106 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let observer = import("../observe/observer")
+let processor = import("../kd11_a/processor")
+let regs = import("../kd11_a/registers")
+let machine_mod = import("../machine")
+let unibus = import("../unibus/unibus")
+let memory = import("../core_memory/memory")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let prepare = (obs) {
+	let machine = machine_mod.new(obs)
+	let cpu = processor.new(obs)
+	let r = processor.registers(cpu)
+	let dep = (address, value) {
+		machine_mod.diagnostic_bus_cycle(machine, :dato, oct(address), oct(value))
+	}
+	dep("001000", "012700")
+	dep("001002", "000400")
+	dep("001004", "005201")
+	dep("001006", "077002")
+	dep("001010", "000000")
+	regs.set_reg(r, 1, w("000000"))
+	processor.start(cpu, w("001000"))
+	return [@fixture, machine, cpu, r]
+}
+
+let run_fixture = (fixture) {
+	let machine = fixture[0]
+	let cpu = fixture[1]
+	let r = fixture[2]
+	let result = processor.run(cpu, machine_mod.unibus(machine), 2000)
+	return [
+		@outcome,
+		shape(result),
+		processor.mode(cpu),
+		processor.instructions(cpu),
+		processor.transitions(cpu),
+		processor.guest_ns(cpu),
+		regs.reg(r, 1),
+		regs.pc(r),
+		regs.ir(r),
+		regs.psw(r),
+		unibus.status(machine_mod.unibus(machine)),
+		memory.status(machine_mod.core_memory(machine))
+	]
+}
+
+test.run("silent FAST realization equals explicit observed execution at architectural boundary", () {
+	let fast = run_fixture(prepare(observer.silent()))
+	let slow = run_fixture(prepare(observer.recording()))
+	# Processor-visible final state, architectural counters, and modeled guest
+	# time must agree. Timing parity is part of FAST parity, not profiling metadata.
+	test.equal(fast[0], slow[0])
+	test.equal(fast[1], slow[1])
+	test.equal(fast[2], slow[2])
+	test.equal(fast[3], slow[3])
+	test.equal(fast[4], slow[4])
+	test.equal(fast[5], slow[5])
+	test.equal(fast[6], slow[6])
+	test.equal(fast[7], slow[7])
+	test.equal(fast[8], slow[8])
+	# UNIBUS and memory public status must agree after the silent batch commits.
+	test.equal(fast[9], slow[9])
+	test.equal(fast[10], slow[10])
+})
+
+
+test.run("silent production run falls back exactly for unsupported intrinsic opcode", () {
+	let prepare_fallback = (obs) {
+		let machine = machine_mod.new(obs)
+		let cpu = processor.new(obs)
+		let r = processor.registers(cpu)
+		machine_mod.diagnostic_bus_cycle(
+			machine,
+			:dato,
+			oct("001000"),
+			oct("005000")
+		)
+		machine_mod.diagnostic_bus_cycle(machine, :dato, oct("001002"), oct("000000"))  # HALT.
+		regs.set_reg(r, 0, w("012345"))
+		processor.start(cpu, w("001000"))
+		return [@fixture, machine, cpu, r]
+	}
+	let silent = run_fixture(prepare_fallback(observer.silent()))
+	let observed = run_fixture(prepare_fallback(observer.recording()))
+	test.equal(silent[0], observed[0])
+	test.equal(silent[1], observed[1])
+	test.equal(silent[2], observed[2])
+	test.equal(silent[3], observed[3])
+	test.equal(silent[4], observed[4])
+	test.equal(silent[5], observed[5])
+	test.equal(silent[6], observed[6])
+	test.equal(silent[7], observed[7])
+	test.equal(silent[8], observed[8])
+	test.equal(silent[9], observed[9])
+	test.equal(silent[10], observed[10])
+})

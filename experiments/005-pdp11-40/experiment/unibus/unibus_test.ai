@@ -203,3 +203,42 @@ test.run("UNIBUS is an admitted tabbed device view", () {
 	let m = machine_mod.new_silent()
 	test.equal(type(views.render(m, machine_mod, "unibus")), :string)
 })
+
+
+let invariant = import("./invariants")
+
+test.run("UNIBUS executable invariants hold across transaction phases", () {
+	let s = tx.new()
+	test.equal(invariant.transaction(s), true)
+	s = tx.transition(s, [@begin, :cpu, :dati, 100, 0])[0]
+	test.equal(invariant.transaction(s), true)
+	s = tx.transition(s, [@slave_ack, 1])[0]
+	test.equal(invariant.transaction(s), true)
+	s = tx.transition(s, [@master_release])[0]
+	test.equal(invariant.transaction(s), true)
+	s = tx.transition(s, [@slave_release])[0]
+	test.equal(invariant.transaction(s), true)
+})
+
+
+test.run("UNIBUS executable fabric and arbitration invariants hold", () {
+	let f = fabric.new()
+	f = fabric.transition(f, [@attach, :a, 100, 109])[0]
+	f = fabric.transition(f, [@attach, :b, 200, 209])[0]
+	test.equal(invariant.fabric_state(f), true)
+	let a = arb.new()
+	test.equal(invariant.arbitration(a), true)
+	a = arb.transition(a, [@request, :disk, :npr, 1])[0]
+	a = arb.transition(a, [@issue_grant])[0]
+	test.equal(invariant.arbitration(a), true)
+})
+
+
+test.run("UNIBUS intrinsic FAST store binding exposes admitted raw word store", () {
+	let m = machine_mod.new_silent()
+	let binding = bus_mod.fast_store_binding(machine_mod.unibus(m), 0)
+	test.equal(equal(binding, :none), false)
+	test.equal(binding[0], 0)
+	test.equal(binding[1], 65535)
+	test.equal(type(binding[2]), :store)
+})

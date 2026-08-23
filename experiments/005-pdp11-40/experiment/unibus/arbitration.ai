@@ -93,7 +93,22 @@ let transition = (s, event) {
 			}
 			let p = _without(pending(s), device)
 			p = append(p, [@bus_request, device, l, order])
-			return [@transition, [@unibus_arb_state, phase(s), p, grantee(s), level(s), last_grant(s)], [@request_pending, device, l]]
+			return [
+				@transition,
+				[@unibus_arb_state, phase(s), p, grantee(s), level(s), last_grant(s)],
+				[@request_pending, device, l]
+			]
+		}
+		[@cancel, device] {
+			if not equal(phase(s), :idle) and equal(device, grantee(s)) {
+				return _err(s, "cannot cancel the request currently being granted")
+			}
+			let p = _without(pending(s), device)
+			return [
+				@transition,
+				[@unibus_arb_state, phase(s), p, grantee(s), level(s), last_grant(s)],
+				[@request_cancelled, device]
+			]
 		}
 		[@issue_grant] {
 			if not equal(phase(s), :idle) {
@@ -103,25 +118,41 @@ let transition = (s, event) {
 			if equal(w, :none) {
 				return _err(s, "no pending bus request")
 			}
-			return [@transition, [@unibus_arb_state, :grant_asserted, pending(s), w[0], w[1], last_grant(s)], [@grant, w[0], w[1]]]
+			return [
+				@transition,
+				[@unibus_arb_state, :grant_asserted, pending(s), w[0], w[1], last_grant(s)],
+				[@grant, w[0], w[1]]
+			]
 		}
 		[@sack, device] {
 			if not equal(phase(s), :grant_asserted) or not equal(device, grantee(s)) {
 				return _err(s, "SACK must acknowledge current grant")
 			}
-			return [@transition, [@unibus_arb_state, :sack, pending(s), grantee(s), level(s), last_grant(s)], [@sack, device]]
+			return [
+				@transition,
+				[@unibus_arb_state, :sack, pending(s), grantee(s), level(s), last_grant(s)],
+				[@sack, device]
+			]
 		}
 		[@current_master_release] {
 			if not equal(phase(s), :sack) {
 				return _err(s, "current master release requires SACK")
 			}
-			return [@transition, [@unibus_arb_state, :bus_free, pending(s), grantee(s), level(s), last_grant(s)], [@bus_free]]
+			return [
+				@transition,
+				[@unibus_arb_state, :bus_free, pending(s), grantee(s), level(s), last_grant(s)],
+				[@bus_free]
+			]
 		}
 		[@acquire, device] {
 			if not equal(phase(s), :bus_free) or not equal(device, grantee(s)) {
 				return _err(s, "BBSY acquisition requires granted free bus")
 			}
-			return [@transition, [@unibus_arb_state, :master, pending(s), grantee(s), level(s), last_grant(s)], [@bbsy, device, true]]
+			return [
+				@transition,
+				[@unibus_arb_state, :master, pending(s), grantee(s), level(s), last_grant(s)],
+				[@bbsy, device, true]
+			]
 		}
 		[@release, device] {
 			if not equal(phase(s), :master) or not equal(device, grantee(s)) {

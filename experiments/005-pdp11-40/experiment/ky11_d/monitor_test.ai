@@ -1,0 +1,64 @@
+let test = import("test")
+let number = import("number")
+let str = import("string")
+let observer_mod = import("../observe/observer")
+let panel = import("./panel")
+let monitor = import("./monitor")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+test.run("KY11-D monitor renders aligned octal-native rune lamps", () {
+	let p = panel.new(observer_mod.silent())
+	panel.set_switch(p, oct("123456"))
+	panel.drive_display(p, oct("654321"), oct("012345"))
+	panel.drive_indicators(p, true, false, true, false, true, false)
+	let text = monitor.render(p)
+	test.equal(str.contains(text, "ADDRESS  17                                           0"), true)
+	test.equal(str.contains(text, "654321    ● ● ○   ● ○ ●   ● ○ ○   ○ ● ●   ○ ● ○   ○ ○ ●"), true)
+	test.equal(str.contains(text, "DATA         15                                       0"), true)
+	test.equal(str.contains(text, "012345        ○   ○ ○ ●   ○ ● ○   ○ ● ●   ● ○ ○   ● ○ ●"), true)
+	test.equal(str.contains(text, "SWITCH       15                                       0"), true)
+	test.equal(str.contains(text, "123456        ●   ○ ● ○   ○ ● ●   ● ○ ○   ● ○ ●   ● ● ○"), true)
+	test.equal(str.contains(text, "RUN ●  PROC ○  BUS ●  CONSOLE ○  USER ●  VIRTUAL ○"), true)
+})
+
+
+test.run("KY11-D address lamps group as six octal triplets", () {
+	let p = panel.new(observer_mod.silent())
+	panel.drive_display(p, oct("000007"), 0)
+	let text = monitor.render(p)
+	test.equal(str.contains(text, "000007    ○ ○ ○   ○ ○ ○   ○ ○ ○   ○ ○ ○   ○ ○ ○   ● ● ●"), true)
+})
+
+
+test.run("KY11-D word lamps use high bit plus five octal triplets", () {
+	let p = panel.new(observer_mod.silent())
+	panel.drive_display(p, 0, oct("100000"))
+	let text = monitor.render(p)
+	test.equal(str.contains(text, "100000        ●   ○ ○ ○   ○ ○ ○   ○ ○ ○   ○ ○ ○   ○ ○ ○"), true)
+})
+
+
+test.run("KY11-D power control renders OFF ON LOCK as a three-way selector", () {
+	let p = panel.new(observer_mod.silent())
+	let text = monitor.render(p)
+	test.equal(str.contains(text, "| ○ OFF ● ON ○ LOCK | ● HALT |"), true)
+	panel.set_power(p, :lock)
+	text = monitor.render(p)
+	test.equal(str.contains(text, "| ○ OFF ○ ON ● LOCK | ● HALT |"), true)
+	panel.set_power(p, :off)
+	text = monitor.render(p)
+	test.equal(str.contains(text, "| ● OFF ○ ON ○ LOCK | ● HALT |"), true)
+})
+
+
+test.run("KY11-D HALT lamp follows ENABLE/HALT control independently of RUN", () {
+	let p = panel.new(observer_mod.silent())
+	panel.set_enable_halt(p, :enable)
+	panel.drive_indicators(p, true, false, false, true, false, false)
+	let text = monitor.render(p)
+	test.equal(str.contains(text, "| ○ OFF ● ON ○ LOCK | ○ HALT |"), true)
+	test.equal(str.contains(text, "RUN ●"), true)
+})

@@ -1,0 +1,221 @@
+package "pdp11_40_core_memory_state_machine_005"
+
+let UNIT_WORDS = 8192
+let MAX_WORDS = 126976
+let MAX16 = 65535
+
+# Semantic control state. The large backing array is deliberately owned by the
+# thin mutable wrapper; this pure relation receives the addressed current word
+# and returns any storage write as an explicit effect.
+# [words, phase, pause_address, last_cycle, last_address, last_data,
+#  reads, writes, byte_writes]
+let new = (words) {
+	if not equal(type(words), :number) or not equal(words, truncate(words)) or (words < UNIT_WORDS) or (words > MAX_WORDS) or not equal(words - (truncate(words / UNIT_WORDS) * UNIT_WORDS), 0) {
+		return [
+			@error,
+			:core_memory,
+			"memory size must be 8K-word units within PDP-11/40 physical capacity"
+		]
+	}
+	return [@core_memory_state, words, :idle, :none, :none, 0, 0, 0, 0, 0]
+}
+
+let words = (s) {
+	return s[0]
+}
+
+let phase = (s) {
+	return s[1]
+}
+
+let pause_address = (s) {
+	return s[2]
+}
+
+let last_cycle = (s) {
+	return s[3]
+}
+
+let last_address = (s) {
+	return s[4]
+}
+
+let last_data = (s) {
+	return s[5]
+}
+
+let counts = (s) {
+	return [@core_memory_counts, s[6], s[7], s[8]]
+}
+
+let bytes = (s) {
+	return words(s) * 2
+}
+
+let high_address = (s) {
+	return bytes(s) - 1
+}
+
+let _valid_int = (v, max) {
+	return equal(type(v), :number) and equal(v, truncate(v)) and (v >= 0) and (v <= max)
+}
+
+let _valid_address = (s, address) {
+	return _valid_int(address, high_address(s))
+}
+
+let _base = (address) {
+	return truncate(address / 2) * 2
+}
+
+let _same_word = (a, b) {
+	return equal(_base(a), _base(b))
+}
+
+let _err = (s, msg) {
+	return [@transition, s, [@error, :core_memory, msg], []]
+}
+
+let _state = (s, p, pause, cycle, address, data, read_inc, write_inc, byte_inc) {
+	return [
+		@core_memory_state,
+		words(s),
+		p,
+		pause,
+		cycle,
+		address,
+		data,
+		s[6] + read_inc,
+		s[7] + write_inc,
+		s[8] + byte_inc
+	]
+}
+
+# event = [@cycle, cycle, physical_address, bus_data, current_word]
+# current_word is supplied by the wrapper from the selected backing word.
+# Effects are declarative; the wrapper alone applies @write_word.
+let transition = (s, event) {
+	match event {
+		[@cycle, cycle, address, bus_data, current_word] {
+			if not _valid_address(s, address) {
+				return _err(s, "physical address is outside configured core memory")
+			}
+			if not _valid_int(bus_data, MAX16) or not _valid_int(current_word, MAX16) {
+				return _err(s, "core memory data must be an unsigned 16-bit integer")
+			}
+			if not equal(pause_address(s), :none) {
+				if (not equal(cycle, :dato) and not equal(cycle, :datob)) or not _same_word(address, pause_address(s)) {
+					return _err(s, "DATIP pause requires DATO or DATOB to the accessed word")
+				}
+			}
+			if equal(cycle, :dati) {
+				let next = _state(s, :idle, :none, :dati, address, current_word, 1, 0, 0)
+				return [@transition, next, [@slave_response, current_word], []]
+			}
+			if equal(cycle, :datip) {
+				if not equal(pause_address(s), :none) {
+					return _err(s, "core memory already holds a DATIP pause")
+				}
+				let next = _state(s, :paused, _base(address), :datip, address, current_word, 1, 0, 0)
+				return [@transition, next, [@slave_response, current_word], []]
+			}
+			if equal(cycle, :dato) {
+				let next = _state(s, :idle, :none, :dato, address, bus_data, 0, 1, 0)
+				return [
+					@transition,
+					next,
+					[@slave_response, 0],
+					[[@write_word, truncate(address / 2), bus_data]]
+				]
+			}
+			if equal(cycle, :datob) {
+				let low = current_word - (truncate(current_word / 256) * 256)
+				let high = truncate(current_word / 256)
+				let odd = not equal(address - (truncate(address / 2) * 2), 0)
+				let byte = bus_data - (truncate(bus_data / 256) * 256)
+				let next_word = 0
+				if odd {
+					# DATOB to A00=1 carries the byte on D<15:08>.
+					byte = truncate(bus_data / 256)
+					next_word = low + (byte * 256)
+				} else {
+					next_word = byte + (high * 256)
+				}
+				let next = _state(s, :idle, :none, :datob, address, next_word, 0, 1, 1)
+				return [
+					@transition,
+					next,
+					[@slave_response, 0],
+					[[@write_word, truncate(address / 2), next_word]]
+				]
+			}
+			return _err(s, "unsupported core-memory UNIBUS cycle")
+		}
+		_ {
+			return _err(s, "unknown core-memory event")
+		}
+	}
+}
+
+# Trusted UNIBUS path for an already-decoded attachment. Address/data width and
+# cycle admission have already been checked by the bus; the fixed backing store
+# guarantees current_word is a word. This preserves the same state/effects as
+# transition() while avoiding duplicate generic validation in FAST mode.
+let transition_admitted = (s, cycle, address, bus_data, current_word) {
+	if not equal(pause_address(s), :none) {
+		if (not equal(cycle, :dato) and not equal(cycle, :datob)) or not _same_word(address, pause_address(s)) {
+			return _err(s, "DATIP pause requires DATO or DATOB to the accessed word")
+		}
+	}
+	if equal(cycle, :dati) {
+		let next = _state(s, :idle, :none, :dati, address, current_word, 1, 0, 0)
+		return [@transition, next, [@slave_response, current_word], []]
+	}
+	if equal(cycle, :datip) {
+		if not equal(pause_address(s), :none) {
+			return _err(s, "core memory already holds a DATIP pause")
+		}
+		let next = _state(s, :paused, _base(address), :datip, address, current_word, 1, 0, 0)
+		return [@transition, next, [@slave_response, current_word], []]
+	}
+	if equal(cycle, :dato) {
+		let next = _state(s, :idle, :none, :dato, address, bus_data, 0, 1, 0)
+		return [@transition, next, [@slave_response, 0], [[@write_word, truncate(address / 2), bus_data]]]
+	}
+	if equal(cycle, :datob) {
+		let low = current_word - (truncate(current_word / 256) * 256)
+		let high = truncate(current_word / 256)
+		let odd = not equal(address - (truncate(address / 2) * 2), 0)
+		let byte = bus_data - (truncate(bus_data / 256) * 256)
+		let next_word = 0
+		if odd {
+			byte = truncate(bus_data / 256)
+			next_word = low + (byte * 256)
+		} else {
+			next_word = byte + (high * 256)
+		}
+		let next = _state(s, :idle, :none, :datob, address, next_word, 0, 1, 1)
+		return [
+			@transition,
+			next,
+			[@slave_response, 0],
+			[[@write_word, truncate(address / 2), next_word]]
+		]
+	}
+	return _err(s, "unsupported core-memory UNIBUS cycle")
+}
+
+export(
+	:new,
+	:words,
+	:bytes,
+	:high_address,
+	:phase,
+	:pause_address,
+	:last_cycle,
+	:last_address,
+	:last_data,
+	:counts,
+	:transition,
+	:transition_admitted
+)

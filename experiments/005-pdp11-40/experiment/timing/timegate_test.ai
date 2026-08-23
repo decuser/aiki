@@ -1,0 +1,56 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let observer = import("../observe/observer")
+let machine_mod = import("../machine")
+let processor = import("../kd11_a/processor")
+let kw11 = import("../kw11_l/clock")
+let scheduler = import("./scheduler")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let long_machine = (obs) {
+	let machine = machine_mod.new(obs)
+	let dep = (address, value) {
+		return machine_mod.diagnostic_bus_cycle(machine, :dato, oct(address), oct(value))
+	}
+	# MOV #072460,R0; INC R1; SOB R0,.-2; HALT.
+	dep("001000", "012700")
+	dep("001002", "072460")
+	dep("001004", "005201")
+	dep("001006", "077002")
+	dep("001010", "000000")
+	processor.start(machine_mod.kd11_a_processor(machine), w("001000"))
+	return machine
+}
+
+test.run("normal CPU RUN advances the machine timeline and fires KW11-L", () {
+	let machine = long_machine(observer.silent())
+	let before = kw11.status(machine_mod.kw11_l(machine))
+	test.equal(before[6], 0)
+	let ran = machine_mod.cpu_run(machine, 65535)
+	test.equal(ran[0], 60002)
+	test.equal(ran[1], :halted)
+	# Same permanent Cut-7 witness timing, now promoted into machine virtual time.
+	test.equal(machine_mod.virtual_time_ns(machine), 100504400)
+	let after = kw11.status(machine_mod.kw11_l(machine))
+	test.equal(after[6], 6)
+	test.equal(after[3], true)
+	# Absolute 60-Hz scheduling: six pulses have fired; the seventh is next.
+	test.equal(scheduler.next_due(machine_mod.timing(machine)), 116666667)
+})
+
+
+test.run("event horizon is not crossed before the first KW11-L pulse", () {
+	let machine = long_machine(observer.silent())
+	let ran = machine_mod.cpu_run(machine, 100)
+	test.equal(ran[0], 100)
+	test.equal(machine_mod.virtual_time_ns(machine) < 16666667, true)
+	test.equal(kw11.status(machine_mod.kw11_l(machine))[6], 0)
+})

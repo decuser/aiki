@@ -1,0 +1,142 @@
+package "pdp11_40_rk11_demo_005"
+
+let bytes = import("bytes/ffi")
+let file = import("file")
+let fixed = import("machine/ffi")
+let number = import("number")
+let processor = import("../kd11_a/processor")
+let media = import("./media")
+let regs = import("../kd11_a/registers")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let _dep = (machine, machine_mod, address, word) {
+	let r = machine_mod.diagnostic_bus_cycle(machine, :dato, oct(address), oct(word))
+	if is_error(r) or equal(shape(r), :no_response) {
+		return [@error, :rk11_demo, "deposit failed at " + address]
+	}
+	return true
+}
+
+let _prepare_cpu = (machine, machine_mod) {
+	let cpu = machine_mod.kd11_a_processor(machine)
+	let r = processor.registers(cpu)
+	regs.set_reg(r, regs.SP, fixed.word(oct("001400")))
+	regs.set_psw(r, fixed.word(0))
+	let started = processor.start(cpu, fixed.word(oct("001000")))
+	if is_error(started) {
+		return started
+	}
+	return machine_mod.cpu_halt(machine)
+}
+
+# One-sector witness: guest programs the RK11 to read four words from unit 0,
+# cylinder/surface/sector 0 into physical memory 002000, then HALTs. The drive
+# completes autonomously on the machine event scheduler and performs NPR DMA.
+let load_read = (machine, machine_mod, path) {
+	let attached = machine_mod.rk11_attach(machine, 0, path)
+	if is_error(attached) {
+		return attached
+	}
+	let words = [
+		["001000", "012737"],
+		["001002", "177774"],
+		["001004", "177406"],
+		["001006", "012737"],
+		["001010", "002000"],
+		["001012", "177410"],
+		["001014", "012737"],
+		["001016", "006200"],
+		["001020", "177412"],
+		["001022", "012737"],
+		["001024", "000005"],
+		["001026", "177404"],
+		["001030", "000000"]
+	]
+	let i = 0
+	while i < length(words) {
+		let d = _dep(machine, machine_mod, words[i][0], words[i][1])
+		if is_error(d) {
+			return d
+		}
+		i = i + 1
+	}
+	let prepared = _prepare_cpu(machine, machine_mod)
+	if is_error(prepared) {
+		return prepared
+	}
+	return [@rk_read_loaded, path, oct("001000")]
+}
+
+let make_demo_pack = (machine, machine_mod) {
+	let p = file.temp()
+	file.delete(p)
+	let f = file.open(p, :write)
+	if is_error(f) {
+		return f
+	}
+	let extended = file.write_at(f, media.PACK_BYTES - 1, bytes.bytes_new([0]))
+	if is_error(extended) {
+		file.close(f)
+		return extended
+	}
+	# Cylinder 100 (octal 144), surface 0, sector 0 gives a visible modeled seek.
+	let sector = ((100 * 2) * media.SECTORS_PER_SURFACE)
+	let offset = sector * media.SECTOR_BYTES
+	let raw = bytes.bytes_new([
+		oct("345"),
+		oct("024"),
+		oct("143"),
+		oct("175"),
+		oct("377"),
+		oct("001"),
+		0,
+		oct("376")
+	])
+	let wrote = file.write_at(f, offset, raw)
+	file.close(f)
+	if is_error(wrote) {
+		return wrote
+	}
+	return p
+}
+
+let run_read = (machine, machine_mod) {
+	let p = make_demo_pack(machine, machine_mod)
+	if is_error(p) {
+		return p
+	}
+	let loaded = load_read(machine, machine_mod, p)
+	if is_error(loaded) {
+		return loaded
+	}
+	let cpu = machine_mod.kd11_a_processor(machine)
+	let continued = processor.continue_run(cpu)
+	if is_error(continued) {
+		return continued
+	}
+	let ran = machine_mod.cpu_run(machine, 64)
+	if is_error(ran) {
+		return ran
+	}
+	let advanced = machine_mod.advance_time(machine, 100000000)
+	if is_error(advanced) {
+		return advanced
+	}
+	let result = []
+	let a = oct("002000")
+	let i = 0
+	while i < 4 {
+		let r = machine_mod.diagnostic_bus_cycle(machine, :dati, a + (i * 2), 0)
+		if is_error(r) {
+			return r
+		}
+		result = append(result, r[2])
+		i = i + 1
+	}
+	return [@rk_read_demo, p, result, machine_mod.rk11_status(machine)]
+}
+
+export(:load_read, :make_demo_pack, :run_read)

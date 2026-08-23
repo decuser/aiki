@@ -56,7 +56,7 @@ processor-selected source. The panel does not calculate processor state.
 
 ## Base-system console addressing
 
-KT11-D is not admitted until Cut 7. In the base PDP-11/40, console physical
+KT11-D is not admitted until Cut 9. In the base PDP-11/40, console physical
 addressing projects 160000-177777 to 760000-777777 when the lower address bits
 select the I/O page.
 

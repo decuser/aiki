@@ -1,0 +1,51 @@
+let fixed = import("machine/ffi")
+let number = import("number")
+let time = import("time")
+let observer = import("../observe/observer")
+let processor = import("../kd11_a/processor")
+let regs = import("../kd11_a/registers")
+let machine_mod = import("../machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let machine = machine_mod.new_silent()
+let cpu = processor.new(observer.silent())
+let r = processor.registers(cpu)
+let dep = (address, value) {
+	machine_mod.diagnostic_bus_cycle(machine, :dato, oct(address), oct(value))
+}
+
+dep("001000", "012700")
+dep("001002", "000400")
+dep("001004", "005201")
+dep("001006", "077002")
+dep("001010", "000000")
+regs.set_reg(r, 1, w("000000"))
+
+# DEC Appendix C nominal/even-byte time for this exact 514-instruction workload.
+let dec_ns = 862000
+let before = time.now()
+processor.start(cpu, w("001000"))
+processor.run(cpu, machine_mod.unibus(machine), 2000)
+let after = time.now()
+let host_ms = after - before
+let host_ns = host_ms * 1000000
+let factor = dec_ns / host_ns
+
+println("CUT7 REALTIME WITNESS")
+println("guest_instructions=" + to_str(processor.instructions(cpu)))
+println("dec_nominal_ns=" + to_str(dec_ns))
+println("host_elapsed_ms=" + to_str(host_ms))
+println("realtime_factor=" + to_str(factor))
+println("requirement=>=1")
+if factor >= 1 {
+	println("PASS realtime")
+} else {
+	println("BLOCKED slower-than-historical")
+}

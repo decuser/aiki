@@ -1,0 +1,97 @@
+package "pdp11_40_kd11_a_intrinsic_fast_005"
+
+let sm = import("state_machine/ffi")
+let fixed = import("machine/ffi")
+let rstore = import("store/ffi")
+let regs = import("./registers")
+let bus_port = import("./bus_port")
+let program_def = import("./intrinsic_program")
+
+let def = program_def.build()
+let program = sm.compile(def[0], def[1], def[2], 0, def[3])
+
+let _slots = (budget) {
+	# Architectural words are loaded from the bound register store by the
+	# machine's initial admitted transition. Private scratch/accounting slots
+	# include per-instruction-class timing counters for the admitted KD11-A subset.
+	return [
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		budget,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0
+	]
+}
+
+# Candidate only: no architectural state is committed unless the intrinsic
+# reaches an admitted budget or HALT stop. Unsupported input remains isolated.
+let run = (r, bus, budget) {
+	if budget < 0 or budget > 65535 {
+		return [@intrinsic_fallback]
+	}
+	let pc = rstore.get(r, regs.PC)
+	# Bare KD11-A I/O-page projection begins at 160000; this first intrinsic
+	# tranche admits ordinary core execution only.
+	if fixed.word_ge_number(pc, 57344) {
+		return [@intrinsic_fallback]
+	}
+	let binding = bus_port.intrinsic_binding(bus, pc)
+	if equal(binding, :none) {
+		return [@intrinsic_fallback]
+	}
+	let m = sm.new(program, _slots(budget), [binding[2], r])
+	if is_error(m) {
+		return m
+	}
+	let steps = sm.run_until(m, program_def.EVENT_RUN, (budget * 6) + 32, program_def.S_STOP)
+	if is_error(steps) {
+		return [@intrinsic_fallback]
+	}
+	let reason = sm.slot(m, program_def.STOP_REASON)
+	if equal(reason, program_def.STOP_UNSUPPORTED) {
+		return [@intrinsic_fallback]
+	}
+	let reads = sm.slot(m, program_def.READS)
+	let last_addr = sm.slot(m, program_def.LAST_ADDR)
+	let last_data = sm.slot(m, program_def.LAST_DATA)
+	let committed = bus_port.commit_fast_reads(
+		bus,
+		reads,
+		fixed.word(last_addr),
+		fixed.word(last_data)
+	)
+	if is_error(committed) {
+		return committed
+	}
+	let synced = sm.step(m, program_def.EVENT_COMMIT)
+	if is_error(synced) {
+		return synced
+	}
+	# DEC Appendix-C timing for the admitted instruction subset. The generic
+	# intrinsic sees only counters; PDP-11 timing meaning remains in Aiki.
+	let modeled_ns = (sm.slot(m, program_def.MOV_COUNT) * 2300) + (sm.slot(m, program_def.INC_COUNT) * 990) + (sm.slot(m, program_def.SOB_TAKEN_COUNT) * 2360) + (sm.slot(m, program_def.SOB_NOT_COUNT) * 2040) + (sm.slot(m, program_def.HALT_COUNT) * 2420)
+	return [@intrinsic_ok, sm.slot(m, program_def.INSNS), reason, reads, steps, modeled_ns]
+}
+
+let HALT = program_def.STOP_HALT
+let BUDGET = program_def.STOP_BUDGET
+
+export(:run, :HALT, :BUDGET)

@@ -1,0 +1,38 @@
+package "pdp11_40_power_system_invariants_005"
+
+let sm = import("./state_machine")
+
+let valid = (state) {
+	let p = sm.phase(state)
+	if equal(p, :on) {
+		return (not sm.ac_lo(state)) and (not sm.dc_lo(state)) and sm.logic_power(state)
+	}
+	if equal(p, :powering_down) {
+		return sm.ac_lo(state) and (not sm.dc_lo(state)) and sm.logic_power(state)
+	}
+	if equal(p, :off) {
+		return sm.ac_lo(state) and sm.dc_lo(state) and not sm.logic_power(state)
+	}
+	if equal(p, :powering_up) {
+		return sm.ac_lo(state) and (not sm.dc_lo(state)) and sm.logic_power(state)
+	}
+	return false
+}
+
+let down_order = () {
+	let s = sm.new_on()
+	let t = sm.transition(s, [@switch, :off])
+	let first = t[0]
+	let second = sm.transition(first, [@advance])[0]
+	return sm.ac_lo(first) and (not sm.dc_lo(first)) and sm.ac_lo(second) and sm.dc_lo(second)
+}
+
+let up_order = () {
+	let s = sm.new_off()
+	let t = sm.transition(s, [@switch, :power])
+	let first = t[0]
+	let second = sm.transition(first, [@advance])[0]
+	return sm.ac_lo(first) and (not sm.dc_lo(first)) and (not sm.ac_lo(second)) and (not sm.dc_lo(second))
+}
+
+export(:valid, :down_order, :up_order)

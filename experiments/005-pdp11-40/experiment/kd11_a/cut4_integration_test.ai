@@ -1,0 +1,114 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let machine_mod = import("../machine")
+let processor = import("./processor")
+let regs = import("./registers")
+let panel = import("../ky11_d/panel")
+let control = import("./control")
+let unibus = import("../unibus/unibus")
+let memory = import("../core_memory/memory")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let samew = (value, text) {
+	return fixed.same(value, fixed.word(oct(text)))
+}
+
+let console_word = (m, text) {
+	machine_mod.set_switch(m, oct(text))
+	return machine_mod.press(m, :dep)
+}
+
+let load_address = (m, text) {
+	machine_mod.set_switch(m, oct(text))
+	return machine_mod.press(m, :load_adrs)
+}
+
+test.run("KY11-D deposits a runnable program through KD11-A and UNIBUS", () {
+	let m = machine_mod.new_silent()
+	load_address(m, "001000")
+	console_word(m, "012700")
+	console_word(m, "000005")
+	console_word(m, "005200")
+	console_word(m, "000000")
+	let mem = machine_mod.core_memory(m)
+	test.equal(memory.peek_word(mem, oct("001000")), oct("012700"))
+	test.equal(memory.peek_word(mem, oct("001002")), oct("000005"))
+	test.equal(memory.peek_word(mem, oct("001004")), oct("005200"))
+	test.equal(memory.peek_word(mem, oct("001006")), oct("000000"))
+})
+
+
+test.run("START in ENABLE executes deposited program through real bus", () {
+	let m = machine_mod.new_silent()
+	load_address(m, "001000")
+	console_word(m, "012700")
+	console_word(m, "000005")
+	console_word(m, "005200")
+	console_word(m, "000000")
+	load_address(m, "001000")
+	machine_mod.set_enable_halt(m, :enable)
+	let started = machine_mod.press(m, :start)
+	test.equal(shape(started), :cpu_started)
+	test.equal(processor.mode(machine_mod.kd11_a_processor(m)), :running)
+	let ran = machine_mod.cpu_run(m, 10)
+	test.equal(shape(ran), :cpu_run)
+	test.equal(processor.mode(machine_mod.kd11_a_processor(m)), :halted)
+	let r = processor.registers(machine_mod.kd11_a_processor(m))
+	test.equal(samew(regs.reg(r, 0), "000006"), true)
+	test.equal(samew(regs.pc(r), "001010"), true)
+	test.equal(processor.instructions(machine_mod.kd11_a_processor(m)), 3)
+})
+
+
+test.run("HALT plus CONT performs one instruction", () {
+	let m = machine_mod.new_silent()
+	load_address(m, "001000")
+	console_word(m, "005200")
+	console_word(m, "005200")
+	console_word(m, "000000")
+	load_address(m, "001000")
+	# START in HALT is system clear only.
+	machine_mod.press(m, :start)
+	let cpu = machine_mod.kd11_a_processor(m)
+	processor.start(cpu, fixed.word(oct("001000")))
+	processor.halt(cpu)
+	let stepped = machine_mod.press(m, :cont)
+	test.equal(shape(stepped), :cpu_single_instruction)
+	let r = processor.registers(cpu)
+	test.equal(samew(regs.reg(r, 0), "000001"), true)
+	test.equal(samew(regs.pc(r), "001002"), true)
+	test.equal(processor.mode(cpu), :halted)
+})
+
+
+test.run("EXAM is a real KD11-A DATI and updates panel display", () {
+	let m = machine_mod.new_silent()
+	load_address(m, "001000")
+	console_word(m, "012345")
+	load_address(m, "001000")
+	let result = machine_mod.press(m, :exam)
+	test.equal(result, [@console_complete, :exam, oct("001000"), oct("012345")])
+	let p = panel.status(machine_mod.ky11_d(m))
+	test.equal(p[3], oct("001000"))
+	test.equal(p[4], oct("012345"))
+	let bus = unibus.status(machine_mod.unibus(m))
+	test.equal(bus[8][0] > 0, true)
+})
+
+
+test.run("completed Cut 4 console requests do not remain pending", () {
+	let m = machine_mod.new_silent()
+	load_address(m, "001000")
+	console_word(m, "000000")
+	let status = control.status(machine_mod.kd11_a_control(m))
+	test.equal(status[4], :none)
+	machine_mod.set_enable_halt(m, :enable)
+	load_address(m, "001000")
+	machine_mod.press(m, :start)
+	status = control.status(machine_mod.kd11_a_control(m))
+	test.equal(status[4], :none)
+})

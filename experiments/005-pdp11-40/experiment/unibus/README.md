@@ -47,3 +47,30 @@ Cut 2 contains no core memory, complete KD11-A execution, KT11-D, RK11-D,
 TM11, KL11, or other peripheral implementation. KY11-D EXAM/DEP remain stopped
 at the KD11-A-to-UNIBUS integration boundary until the processor cut owns that
 microoperation.
+
+## Functional attachment ports
+
+Cut 3 adds a wrapper-owned functional-port registry beside the pure fabric
+metadata. `attach_device` first admits an ordered non-overlapping range into the
+fabric, then associates that attachment identity with a callable slave port.
+`service` asks the selected port to respond to the currently asserted cycle. A
+missing address remains `waiting_ssyn`; it is never converted into a timeout by
+UNIBUS itself.
+
+The first real port is the 32K-word core-memory subsystem at physical
+`000000-177777`.
+
+## Executable invariants
+
+`invariants.ai` certifies the local bus relationships, including:
+
+- `idle` => MSYN clear and SSYN clear;
+- `waiting_ssyn` => MSYN asserted and SSYN clear;
+- `slave_acknowledged` => MSYN and SSYN asserted;
+- `master_released` => MSYN clear and SSYN asserted;
+- admitted attachment ranges are valid and non-overlapping;
+- idle arbitration retains no grantee/level and active arbitration has both.
+
+`unibus_test.ai` exercises these predicates across real transitions. Interface
+and machine invariants, including physical-address ownership and observer
+neutrality, remain part of the same focused suite.

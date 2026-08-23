@@ -1,0 +1,123 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let machine_mod = import("../machine")
+let processor = import("../kd11_a/processor")
+let unibus = import("../unibus/unibus")
+let kl = import("./kl11")
+let sm = import("./state_machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let dato = (m, address, data) {
+	return machine_mod.diagnostic_bus_cycle(m, :dato, oct(address), oct(data))
+}
+
+let echo_machine = () {
+	let m = machine_mod.new_silent()
+	# Polling echo using only documented KL11 registers:
+	#   TSTB @#177560; BPL .-3
+	#   MOVB @#177562,R0
+	#   TSTB @#177564; BPL .-3
+	#   MOVB R0,@#177566
+	#   BR 001000
+	dato(m, "001000", "105737")
+	dato(m, "001002", "177560")
+	dato(m, "001004", "100375")
+	dato(m, "001006", "113700")
+	dato(m, "001010", "177562")
+	dato(m, "001012", "105737")
+	dato(m, "001014", "177564")
+	dato(m, "001016", "100375")
+	dato(m, "001020", "110037")
+	dato(m, "001022", "177566")
+	dato(m, "001024", "000765")
+	processor.start(machine_mod.kd11_a_processor(m), w("001000"))
+	return m
+}
+
+test.run("machine scheduler completes KL11 receive at documented guest time", () {
+	let m = machine_mod.new_silent()
+	machine_mod.kl11_receive(m, 65)
+	test.equal(kl.status(machine_mod.kl11(m))[4], true)
+	machine_mod.advance_time(m, sm.RX_DELAY_NS - 1)
+	test.equal(kl.status(machine_mod.kl11(m))[5], false)
+	machine_mod.advance_time(m, 1)
+	let s = kl.status(machine_mod.kl11(m))
+	test.equal(s[4], false)
+	test.equal(s[5], true)
+	test.equal(s[1], 65)
+	test.equal(s[12], 1)
+})
+
+
+test.run("machine scheduler completes KL11 transmit at documented guest time", () {
+	let m = machine_mod.new_silent()
+	machine_mod.diagnostic_bus_cycle(m, :dato, sm.TPB, 72)
+	test.equal(kl.status(machine_mod.kl11(m))[8], false)
+	machine_mod.advance_time(m, sm.TX_DELAY_NS - 1)
+	test.equal(length(machine_mod.kl11_output(m)), 0)
+	machine_mod.advance_time(m, 1)
+	test.equal(kl.status(machine_mod.kl11(m))[8], true)
+	test.equal(machine_mod.kl11_output(m)[0], 72)
+})
+
+
+test.run("receiver BR4 outranks transmitter BR4 through UNIBUS grant order", () {
+	let m = machine_mod.new_silent()
+	# TX READY is set at INIT, so enabling its IE creates a request immediately.
+	machine_mod.diagnostic_bus_cycle(m, :dato, sm.TPS, sm.IE)
+	# Enable RX IE and complete one received character.
+	machine_mod.diagnostic_bus_cycle(m, :dato, sm.TKS, sm.IE)
+	machine_mod.kl11_receive(m, 65)
+	machine_mod.advance_time(m, sm.RX_DELAY_NS)
+	test.equal(unibus.priority_pending(machine_mod.unibus(m)), true)
+	# One architectural step first arbitrates the pending device requests. Reader
+	# is electrically nearer on BG4 and therefore delivers vector 060 first.
+	machine_mod.cpu_step_state(m)
+	let cpu = machine_mod.cpu_status(m)
+	test.equal(cpu[9], 4)
+	test.equal(fixed.number(cpu[10]), sm.RX_VECTOR)
+	# TX remains pending behind the delivered receiver vector.
+	test.equal(unibus.priority_pending(machine_mod.unibus(m)), true)
+})
+
+
+test.run("KL11 even-register DATI returns the low-byte status seen by KD11-A", () {
+	let m = machine_mod.new_silent()
+	machine_mod.kl11_receive(m, 65)
+	machine_mod.advance_time(m, sm.RX_DELAY_NS)
+	let read = machine_mod.diagnostic_bus_cycle(m, :dati, sm.TKS, 0)
+	test.equal(read[2], sm.DONE)
+})
+
+
+test.run("guest PDP-11 polling program echoes through timed KL11 hardware", () {
+	let m = echo_machine()
+	machine_mod.kl11_receive(m, 65)
+	# Peripheral latency is guest time, not host delay. Move to receiver completion,
+	# then let real PDP-11 instructions observe TKS/TKB and load TPB.
+	machine_mod.advance_time(m, sm.RX_DELAY_NS)
+	let i = 0
+	while kl.status(machine_mod.kl11(m))[8] {
+		if i >= 12 {
+			return [@error, :kl11_test, "guest did not load TPB within 12 instructions"]
+		}
+		let stepped = machine_mod.cpu_step_instruction(m)
+		if is_error(stepped) {
+			return stepped
+		}
+		i = i + 1
+	}
+	test.equal(kl.status(machine_mod.kl11(m))[8], false)
+	# TPB load scheduled the transmitter completion on machine time.
+	machine_mod.advance_time(m, sm.TX_DELAY_NS)
+	test.equal(length(machine_mod.kl11_output(m)), 1)
+	test.equal(machine_mod.kl11_output(m)[0], 65)
+})

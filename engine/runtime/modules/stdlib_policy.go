@@ -58,6 +58,8 @@ var stdlibModulePolicies = []StdlibModulePolicy{
 	{Module: "string/native", Role: RolePortable, Realization: RealizationNative},
 	{Module: "string/ffi", Role: RolePortable, Realization: RealizationFFI, SemanticAuthority: "string/native"},
 	{Module: "string/case_table", Role: RoleInternal, Realization: RealizationNative},
+	{Module: "state_machine/native", Role: RolePortable, Realization: RealizationNative},
+	{Module: "state_machine/ffi", Role: RolePortable, Realization: RealizationFFI, SemanticAuthority: "state_machine/native"},
 
 	// Runtime-owned Aiki facilities.
 	{Module: "io", Role: RoleRuntimeCapability, Realization: RealizationIntrinsic},

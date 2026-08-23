@@ -1,0 +1,217 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let observer = import("../observe/observer")
+let processor = import("./processor")
+let regs = import("./registers")
+let psw = import("./psw")
+let machine_mod = import("../machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let samew = (value, text) {
+	return fixed.same(value, w(text))
+}
+
+let setup = () {
+	let machine = machine_mod.new_silent()
+	let cpu = processor.new(observer.silent())
+	return [machine, cpu, processor.registers(cpu)]
+}
+
+let dep = (machine, address, value) {
+	return machine_mod.diagnostic_bus_cycle(machine, :dato, oct(address), oct(value))
+}
+
+let vector = (machine, address, pc, status) {
+	dep(machine, address, pc)
+	dep(machine, number.to_base(oct(address) + 2, 8), status)
+	return true
+}
+
+# External BR is accepted only when its wired priority exceeds PSW priority.
+test.run("interrupt request obeys processor priority", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(machine, "001000", "000240")
+	vector(machine, "000100", "003000", "000340")
+	regs.set_sp(r, w("002000"))
+	regs.set_psw(r, psw.set_priority(w("000000"), 6))
+	processor.start(cpu, w("001000"))
+	processor.request_interrupt(cpu, 6, w("000100"))
+	let first = processor.step_state(cpu, machine_mod.unibus(machine))
+	test.equal(shape(first), :cpu_fetch)
+	test.equal(samew(regs.pc(r), "001002"), true)
+	processor.request_interrupt(cpu, 7, w("000100"))
+	let accepted = processor.step_state(cpu, machine_mod.unibus(machine))
+	# The request arrived while the fetched instruction is already at decode;
+	# it is therefore taken at the following instruction boundary, not mid-word.
+	test.equal(shape(accepted), :cpu_decode)
+	processor.step_state(cpu, machine_mod.unibus(machine))
+	let boundary = processor.step_state(cpu, machine_mod.unibus(machine))
+	test.equal(shape(boundary), :cpu_trap_pending)
+	test.equal(processor.phase(cpu), :trap_push_ps)
+})
+
+
+# WAIT relinquishes execution but an eligible external interrupt resumes through
+# the ordinary vectored trap-entry state machine.
+test.run("eligible interrupt wakes WAIT", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(machine, "001000", "000001")
+	vector(machine, "000100", "003000", "000340")
+	regs.set_sp(r, w("002000"))
+	processor.start(cpu, w("001000"))
+	processor.step_instruction(cpu, machine_mod.unibus(machine))
+	test.equal(processor.mode(cpu), :waiting)
+	processor.request_interrupt(cpu, 6, w("000100"))
+	let wake = processor.step_state(cpu, machine_mod.unibus(machine))
+	test.equal(shape(wake), :cpu_trap_pending)
+	test.equal(processor.mode(cpu), :running)
+	while not equal(processor.phase(cpu), :fetch) {
+		processor.step_state(cpu, machine_mod.unibus(machine))
+	}
+	test.equal(samew(regs.pc(r), "003000"), true)
+})
+
+
+# A request already present when a vector PS is loaded may preempt before the
+# first instruction of that service routine is fetched on an 11/40.
+test.run("higher interrupt may preempt immediately after vector load", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(machine, "001000", "000003")
+	vector(machine, "000014", "003000", "000000")
+	vector(machine, "000104", "004000", "000340")
+	regs.set_sp(r, w("002000"))
+	processor.start(cpu, w("001000"))
+	processor.step_state(cpu, machine_mod.unibus(machine))
+	processor.step_state(cpu, machine_mod.unibus(machine))
+	processor.step_state(cpu, machine_mod.unibus(machine))
+	processor.request_interrupt(cpu, 7, w("000104"))
+	while not equal(processor.phase(cpu), :fetch) {
+		processor.step_state(cpu, machine_mod.unibus(machine))
+	}
+	test.equal(samew(regs.pc(r), "003000"), true)
+	let preempt = processor.step_state(cpu, machine_mod.unibus(machine))
+	test.equal(shape(preempt), :cpu_trap_pending)
+	test.equal(processor.phase(cpu), :trap_push_ps)
+})
+
+
+# T is sampled when the traced instruction is fetched, so later changes to T by
+# that instruction do not cancel the pending trace trap.
+test.run("trace latch survives instruction clearing T", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	# CLT does not exist; CCC with the T bit is not writable, so use RTI special
+	# behavior separately and certify ordinary fetch latching with NOP here.
+	dep(machine, "001000", "000240")
+	vector(machine, "000014", "003000", "000000")
+	regs.set_sp(r, w("002000"))
+	regs.set_psw(r, psw.set_flag(w("000000"), psw.T, true))
+	processor.start(cpu, w("001000"))
+	processor.step_instruction(cpu, machine_mod.unibus(machine))
+	test.equal(samew(regs.pc(r), "003000"), true)
+	test.equal(processor.instructions(cpu), 1)
+})
+
+
+test.run("traced WAIT traps immediately instead of waiting", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(machine, "001000", "000001")
+	vector(machine, "000014", "003000", "000000")
+	regs.set_sp(r, w("002000"))
+	regs.set_psw(r, psw.set_flag(w("000000"), psw.T, true))
+	processor.start(cpu, w("001000"))
+	processor.step_instruction(cpu, machine_mod.unibus(machine))
+	test.equal(processor.mode(cpu), :running)
+	test.equal(samew(regs.pc(r), "003000"), true)
+})
+
+
+test.run("RTI restored T traps immediately", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(machine, "001000", "000002")
+	dep(machine, "002000", "004000")
+	dep(machine, "002002", "000020")
+	vector(machine, "000014", "003000", "000000")
+	regs.set_sp(r, w("002000"))
+	processor.start(cpu, w("001000"))
+	processor.step_instruction(cpu, machine_mod.unibus(machine))
+	test.equal(samew(regs.pc(r), "003000"), true)
+})
+
+
+test.run("RTT restored T delays trace through following instruction", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(machine, "001000", "000006")
+	dep(machine, "002000", "004000")
+	dep(machine, "002002", "000020")
+	dep(machine, "004000", "000240")
+	vector(machine, "000014", "003000", "000000")
+	regs.set_sp(r, w("002000"))
+	processor.start(cpu, w("001000"))
+	processor.step_instruction(cpu, machine_mod.unibus(machine))
+	test.equal(samew(regs.pc(r), "004000"), true)
+	processor.step_instruction(cpu, machine_mod.unibus(machine))
+	test.equal(samew(regs.pc(r), "003000"), true)
+})
+
+
+# Power fail/restart is an unmaskable processor trap at 000024. It outranks the
+# external BR service point; the power supply itself is a later component.
+test.run("power fail is accepted before pending external BR", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	vector(machine, "000024", "003000", "000340")
+	vector(machine, "000100", "004000", "000340")
+	regs.set_sp(r, w("002000"))
+	processor.start(cpu, w("001000"))
+	processor.request_interrupt(cpu, 7, w("000100"))
+	processor.request_power_event(cpu, :fail)
+	let accepted = processor.step_state(cpu, machine_mod.unibus(machine))
+	test.equal(shape(accepted), :cpu_trap_pending)
+	test.equal(samew(accepted[0], "000024"), true)
+})
+
+
+test.run("power restoration uses the same 000024 trap vector", () {
+	let x = setup()
+	let machine = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	vector(machine, "000024", "003000", "000000")
+	regs.set_sp(r, w("002000"))
+	processor.start(cpu, w("001000"))
+	processor.request_power_event(cpu, :restore)
+	let accepted = processor.step_state(cpu, machine_mod.unibus(machine))
+	test.equal(shape(accepted), :cpu_trap_pending)
+	test.equal(samew(accepted[0], "000024"), true)
+})

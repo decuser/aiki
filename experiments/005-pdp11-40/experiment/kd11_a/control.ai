@@ -38,6 +38,14 @@ let set_enable_halt = (control, position) {
 	return result
 }
 
+let complete_request = (control, state) {
+	let result = _step(control, [@request_complete, state])
+	if not is_error(result) {
+		_event(control, :request_complete, state)
+	}
+	return result
+}
+
 let observe_execution_state = (control, state) {
 	let before = sm.execution(store.get(control, S_CONTROL))
 	let result = _step(control, [@execution_observed, state])
@@ -91,6 +99,7 @@ let status = (control) {
 export(
 	:new,
 	:set_enable_halt,
+	:complete_request,
 	:observe_execution_state,
 	:handle_action,
 	:complete_examine,

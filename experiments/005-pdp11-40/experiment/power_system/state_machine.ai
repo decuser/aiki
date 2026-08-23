@@ -1,0 +1,104 @@
+package "pdp11_40_power_system_state_machine_005"
+
+# Semantic reconstruction of the 861/H742 power path. We preserve the
+# architecturally visible ordering of AC LO and DC LO, not analog RC timing.
+# State: [@power_state, phase, switch_position, ac_lo, dc_lo, logic_power]
+let new_on = () {
+	return [@power_state, :on, :power, false, false, true]
+}
+
+let new_off = () {
+	return [@power_state, :off, :off, true, true, false]
+}
+
+let phase = (state) {
+	return state[0]
+}
+
+let switch_position = (state) {
+	return state[1]
+}
+
+let ac_lo = (state) {
+	return state[2]
+}
+
+let dc_lo = (state) {
+	return state[3]
+}
+
+let logic_power = (state) {
+	return state[4]
+}
+
+let _valid_switch = (position) {
+	return equal(position, :off) or equal(position, :power) or equal(position, :lock)
+}
+
+# Effects are named machine-boundary signals. The mutable wrapper/machine owns
+# wiring them to UNIBUS and KD11-A.
+let transition = (state, event) {
+	match event {
+		[@switch, position] {
+			if not _valid_switch(position) {
+				return [
+					@transition,
+					state,
+					[@error, :power_system, "power switch must be :off, :power, or :lock"],
+					[]
+				]
+			}
+			if equal(position, :off) {
+				if equal(phase(state), :off) or equal(phase(state), :powering_down) {
+					return [@transition, state, [@power_switch, :off], []]
+				}
+				# DEC: on power-down AC LO is asserted first. DC LO follows later.
+				let next = [@power_state, :powering_down, :off, true, false, true]
+				return [
+					@transition,
+					next,
+					[@power_switch, :off],
+					[@effects, [@ac_lo, true], [@power_event, :fail]]
+				]
+			}
+			if equal(phase(state), :off) {
+				# DEC: on power-up DC LO clears before AC LO. Keep INIT asserted
+				# through this intermediate state; AC LO release completes startup.
+				let next = [@power_state, :powering_up, position, true, false, true]
+				return [
+					@transition,
+					next,
+					[@power_switch, position],
+					[@effects, [@dc_lo, false], [@init, true]]
+				]
+			}
+			# ON <-> LOCK is a console interlock only; it does not disturb power.
+			let next = [@power_state, phase(state), position, ac_lo(state), dc_lo(state), logic_power(state)]
+			return [@transition, next, [@power_switch, position], []]
+		}
+		[@advance] {
+			if equal(phase(state), :powering_down) {
+				# DEC: DC LO follows AC LO on power-down and causes INIT.
+				let next = [@power_state, :off, :off, true, true, false]
+				return [@transition, next, [@power_step, :off], [@effects, [@dc_lo, true], [@init, true]]]
+			}
+			if equal(phase(state), :powering_up) {
+				# DEC: after DC LO has cleared, AC LO clears; this initiates the
+				# processor power-up sequence. INIT is then released.
+				let next = [@power_state, :on, switch_position(state), false, false, true]
+				return [
+					@transition,
+					next,
+					[@power_step, :on],
+					[@effects, [@ac_lo, false], [@init, false], [@power_event, :restore]]
+				]
+			}
+			return [@transition, state, [@power_step, phase(state)], []]
+		}
+		_ {
+			return [@transition, state, [@error, :power_system, "unknown power-system event"], []]
+		}
+	}
+}
+
+export(:new_on, :new_off, :phase, :switch_position, :ac_lo, :dc_lo, :logic_power, :transition)

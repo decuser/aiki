@@ -1,0 +1,173 @@
+let test = import("test")
+let fixed = import("machine/ffi")
+let number = import("number")
+let observer = import("../observe/observer")
+let processor = import("./processor")
+let regs = import("./registers")
+let machine_mod = import("../machine")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let w = (text) {
+	return fixed.word(oct(text))
+}
+
+let samew = (a, text) {
+	return fixed.same(a, w(text))
+}
+
+let setup = () {
+	let m = machine_mod.new_silent()
+	let cpu = processor.new(observer.silent())
+	return [m, cpu, processor.registers(cpu)]
+}
+
+let dep = (m, address, value) {
+	return machine_mod.diagnostic_bus_cycle(m, :dato, oct(address), oct(value))
+}
+
+test.run("state stepping exposes fetch decode execute boundary", () {
+	let x = setup()
+	let m = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(m, "001000", "010001")
+	regs.set_reg(r, 0, w("012345"))
+	processor.start(cpu, w("001000"))
+	test.equal(processor.phase(cpu), :fetch)
+	processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(processor.phase(cpu), :decode)
+	test.equal(samew(regs.ir(r), "010001"), true)
+	test.equal(samew(regs.pc(r), "001002"), true)
+	processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(processor.phase(cpu), :execute)
+	processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(processor.phase(cpu), :fetch)
+	test.equal(samew(regs.reg(r, 1), "012345"), true)
+})
+
+
+test.run("instruction step includes immediate extension and returns to fetch", () {
+	let x = setup()
+	let m = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(m, "001000", "012700")
+	dep(m, "001002", "000005")
+	processor.start(cpu, w("001000"))
+	let result = processor.step_instruction(cpu, machine_mod.unibus(m))
+	test.equal(shape(result), :cpu_instruction_step)
+	test.equal(samew(regs.reg(r, 0), "000005"), true)
+	test.equal(samew(regs.pc(r), "001004"), true)
+	test.equal(processor.phase(cpu), :fetch)
+})
+
+
+test.run("run executes until HALT", () {
+	let x = setup()
+	let m = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(m, "001000", "012700")
+	dep(m, "001002", "000005")
+	dep(m, "001004", "005200")
+	dep(m, "001006", "000000")
+	processor.start(cpu, w("001000"))
+	let result = processor.run(cpu, machine_mod.unibus(m), 10)
+	test.equal(result[1], :halted)
+	test.equal(samew(regs.reg(r, 0), "000006"), true)
+	test.equal(samew(regs.pc(r), "001010"), true)
+	test.equal(processor.instructions(cpu), 3)
+})
+
+
+test.run("BPT trap pushes PS then PC and loads vector", () {
+	let x = setup()
+	let m = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(m, "001000", "000003")
+	dep(m, "000014", "003000")
+	dep(m, "000016", "000340")
+	regs.set_sp(r, w("002000"))
+	regs.set_psw(r, w("000004"))
+	processor.start(cpu, w("001000"))
+	let result = processor.step_instruction(cpu, machine_mod.unibus(m))
+	test.equal(shape(result), :cpu_instruction_step)
+	test.equal(samew(regs.pc(r), "003000"), true)
+	test.equal(samew(regs.psw(r), "000340"), true)
+	test.equal(samew(regs.sp(r), "001774"), true)
+	let saved_pc = machine_mod.diagnostic_bus_cycle(m, :dati, oct("001774"), 0)
+	let saved_ps = machine_mod.diagnostic_bus_cycle(m, :dati, oct("001776"), 0)
+	test.equal(saved_pc[2], oct("001002"))
+	test.equal(saved_ps[2], oct("000004"))
+})
+
+
+test.run("fetch timeout enters bus-error vector", () {
+	let x = setup()
+	let m = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(m, "000004", "003000")
+	dep(m, "000006", "000000")
+	regs.set_sp(r, w("002000"))
+	processor.start(cpu, w("160000"))
+	processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(processor.phase(cpu), :trap_push_ps)
+	processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(processor.phase(cpu), :trap_push_pc)
+	processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(processor.phase(cpu), :trap_vector_pc)
+	processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(processor.phase(cpu), :trap_vector_ps)
+	processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(processor.phase(cpu), :fetch)
+	test.equal(samew(regs.pc(r), "003000"), true)
+})
+
+
+test.run("trap-service bus failure is fatal double bus error", () {
+	let x = setup()
+	let m = x[0]
+	let cpu = x[1]
+	let r = x[2]
+	dep(m, "001000", "000003")
+	# Deliberately put SP in the I/O page where no slave responds.
+	regs.set_sp(r, w("160002"))
+	processor.start(cpu, w("001000"))
+	processor.step_state(cpu, machine_mod.unibus(m))
+	processor.step_state(cpu, machine_mod.unibus(m))
+	processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(processor.phase(cpu), :trap_push_ps)
+	let result = processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(shape(result), :cpu_fatal)
+	test.equal(processor.phase(cpu), :fatal)
+	test.equal(processor.mode(cpu), :fatal)
+})
+
+
+let unibus_mod = import("../unibus/unibus")
+
+test.run("RESET exposes INIT assertion and release as architectural states", () {
+	let x = setup()
+	let m = x[0]
+	let cpu = x[1]
+	dep(m, "001000", "000005")
+	dep(m, "001002", "000000")
+	processor.start(cpu, w("001000"))
+	processor.step_state(cpu, machine_mod.unibus(m))
+	processor.step_state(cpu, machine_mod.unibus(m))
+	let asserted = processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(shape(asserted), :cpu_reset)
+	test.equal(asserted[0], :asserted)
+	test.equal(processor.phase(cpu), :reset_asserted)
+	test.equal(unibus_mod.status(machine_mod.unibus(m))[14], true)
+	let released = processor.step_state(cpu, machine_mod.unibus(m))
+	test.equal(shape(released), :cpu_reset)
+	test.equal(released[0], :released)
+	test.equal(processor.phase(cpu), :fetch)
+	test.equal(unibus_mod.status(machine_mod.unibus(m))[14], false)
+})

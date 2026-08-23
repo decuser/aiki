@@ -1,0 +1,19 @@
+use("test")
+let number = import("number")
+let machine = import("../machine")
+let demo = import("./demo")
+
+let o = (text) {
+	return number.from_base(text, 8)
+}
+
+run("guest RK11 read witness programs controller and completes NPR DMA", () {
+	let m = machine.new_silent()
+	let result = demo.run_read(m, machine)
+	equal(shape(result), :rk_read_demo)
+	equal(result[1], [o("012345"), o("076543"), o("000777"), o("177000")])
+	let status = result[2]
+	is_false(status[7])
+	equal(status[9], 1)
+	equal(status[11], 8)
+})

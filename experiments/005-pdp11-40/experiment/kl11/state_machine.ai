@@ -1,0 +1,469 @@
+package "pdp11_40_kl11_state_machine_005"
+
+let number = import("number")
+let bits = import("bits")
+
+let oct = (text) {
+	return number.from_base(text, 8)
+}
+
+let TKS = oct("777560")
+let TKB = oct("777562")
+let TPS = oct("777564")
+let TPB = oct("777566")
+let RX_VECTOR = oct("000060")
+let TX_VECTOR = oct("000064")
+let LEVEL = 4
+let BUSY = oct("004000")
+let DONE = oct("000200")
+let IE = oct("000100")
+let RDR_ENB = oct("000001")
+let MAINT = oct("000004")
+let RX_DELAY_NS = 77300000
+let TX_DELAY_NS = 81800000
+
+# state = [rx_busy, rx_done, rx_ie, rdr_enb, rx_data, rx_request,
+#          tx_ready, tx_ie, maint, tx_data, tx_request, rx_chars, tx_chars]
+let new = () {
+	# DEC INIT state: receiver idle/not done/IE clear; transmitter READY set,
+	# transmitter IE and maintenance clear; both buffers clear.
+	return [@kl11_state, false, false, false, false, 0, false, true, false, false, 0, false, 0, 0]
+}
+
+let rx_busy = (s) {
+	return s[0]
+}
+
+let rx_done = (s) {
+	return s[1]
+}
+
+let rx_ie = (s) {
+	return s[2]
+}
+
+let rdr_enb = (s) {
+	return s[3]
+}
+
+let rx_data = (s) {
+	return s[4]
+}
+
+let rx_request = (s) {
+	return s[5]
+}
+
+let tx_ready = (s) {
+	return s[6]
+}
+
+let tx_ie = (s) {
+	return s[7]
+}
+
+let maint = (s) {
+	return s[8]
+}
+
+let tx_data = (s) {
+	return s[9]
+}
+
+let tx_request = (s) {
+	return s[10]
+}
+
+let rx_chars = (s) {
+	return s[11]
+}
+
+let tx_chars = (s) {
+	return s[12]
+}
+
+let _state = (
+	s,
+	busy,
+	done,
+	rie,
+	renb,
+	rdata,
+	rreq,
+	ready,
+	tie,
+	maintenance,
+	tdata,
+	treq,
+	rcount,
+	tcount
+) {
+	return [
+		@kl11_state,
+		busy,
+		done,
+		rie,
+		renb,
+		rdata,
+		rreq,
+		ready,
+		tie,
+		maintenance,
+		tdata,
+		treq,
+		rcount,
+		tcount
+	]
+}
+
+let tks_word = (s) {
+	let v = 0
+	if rx_busy(s) {
+		v = v + BUSY
+	}
+	if rx_done(s) {
+		v = v + DONE
+	}
+	if rx_ie(s) {
+		v = v + IE
+	}
+	if rdr_enb(s) {
+		v = v + RDR_ENB
+	}
+	return v
+}
+
+let tps_word = (s) {
+	let v = 0
+	if tx_ready(s) {
+		v = v + DONE
+	}
+	if tx_ie(s) {
+		v = v + IE
+	}
+	if maint(s) {
+		v = v + MAINT
+	}
+	return v
+}
+
+let _err = (s, message) {
+	return [@transition, s, [@error, :kl11, message], []]
+}
+
+let _valid_word = (data) {
+	return data >= 0 and data <= 65535 and equal(data, truncate(data))
+}
+
+let _low_byte = (data) {
+	return bits.bit_and(data, 255)
+}
+
+let transition = (s, event) {
+	match event {
+		[@init] {
+			return [@transition, new(), [@kl11_init], []]
+		}
+		[@read_tks] {
+			return [@transition, s, [@slave_response, tks_word(s)], []]
+		}
+		[@write_tks, data] {
+			if not _valid_word(data) {
+				return _err(s, "TKS write requires unsigned 16-bit data")
+			}
+			let rie = not equal(bits.bit_and(data, IE), 0)
+			let renb = not equal(bits.bit_and(data, RDR_ENB), 0)
+			let req = rx_request(s)
+			let effects = []
+			# Setting IE while DONE is already asserted immediately creates the BR4 request.
+			if rie and rx_done(s) and not req {
+				req = true
+				effects = [[@interrupt_request, :rx, LEVEL, RX_VECTOR]]
+			}
+			if not rie {
+				req = false
+			}
+			# DEC: RDR ENB clears DONE and begins paper-tape reader acquisition. For the
+			# keyboard path used here it is retained as programmer-visible state only.
+			let done = rx_done(s)
+			if renb {
+				done = false
+				req = false
+			}
+			let next = _state(
+				s,
+				rx_busy(s),
+				done,
+				rie,
+				renb,
+				rx_data(s),
+				req,
+				tx_ready(s),
+				tx_ie(s),
+				maint(s),
+				tx_data(s),
+				tx_request(s),
+				rx_chars(s),
+				tx_chars(s)
+			)
+			return [@transition, next, [@slave_response, 0], effects]
+		}
+		[@read_tkb] {
+			# Any word/byte reference to TKB clears DONE and its interrupt request.
+			let next = _state(
+				s,
+				rx_busy(s),
+				false,
+				rx_ie(s),
+				rdr_enb(s),
+				rx_data(s),
+				false,
+				tx_ready(s),
+				tx_ie(s),
+				maint(s),
+				tx_data(s),
+				tx_request(s),
+				rx_chars(s),
+				tx_chars(s)
+			)
+			return [@transition, next, [@slave_response, rx_data(s)], []]
+		}
+		[@read_tps] {
+			return [@transition, s, [@slave_response, tps_word(s)], []]
+		}
+		[@write_tps, data] {
+			if not _valid_word(data) {
+				return _err(s, "TPS write requires unsigned 16-bit data")
+			}
+			let tie = not equal(bits.bit_and(data, IE), 0)
+			let maintenance = not equal(bits.bit_and(data, MAINT), 0)
+			let req = tx_request(s)
+			let effects = []
+			if tie and tx_ready(s) and not req {
+				req = true
+				effects = [[@interrupt_request, :tx, LEVEL, TX_VECTOR]]
+			}
+			if not tie {
+				req = false
+			}
+			let next = _state(
+				s,
+				rx_busy(s),
+				rx_done(s),
+				rx_ie(s),
+				rdr_enb(s),
+				rx_data(s),
+				rx_request(s),
+				tx_ready(s),
+				tie,
+				maintenance,
+				tx_data(s),
+				req,
+				rx_chars(s),
+				tx_chars(s)
+			)
+			return [@transition, next, [@slave_response, 0], effects]
+		}
+		[@read_tpb] {
+			# The DEC programming description calls TPB load-only. Reading it has no
+			# operational effect; expose zero on the bus rather than implementation state.
+			return [@transition, s, [@slave_response, 0], []]
+		}
+		[@write_tpb, data] {
+			if not _valid_word(data) {
+				return _err(s, "TPB write requires unsigned 16-bit data")
+			}
+			let byte = _low_byte(data)
+			let next = _state(
+				s,
+				rx_busy(s),
+				rx_done(s),
+				rx_ie(s),
+				rdr_enb(s),
+				rx_data(s),
+				rx_request(s),
+				false,
+				tx_ie(s),
+				maint(s),
+				byte,
+				false,
+				rx_chars(s),
+				tx_chars(s)
+			)
+			let effects = [[@schedule, :tx_done, TX_DELAY_NS]]
+			if maint(s) {
+				# Maintenance mode feeds transmitter serial output into the receiver. The
+				# receiver DONE point is 8.5 bit times after the transmitted start bit.
+				next = _state(
+					next,
+					true,
+					false,
+					rx_ie(next),
+					false,
+					rx_data(next),
+					false,
+					tx_ready(next),
+					tx_ie(next),
+					maint(next),
+					tx_data(next),
+					tx_request(next),
+					rx_chars(next),
+					tx_chars(next)
+				)
+				effects = append(effects, [@schedule_rx, byte, RX_DELAY_NS])
+			}
+			return [@transition, next, [@slave_response, 0], effects]
+		}
+		[@host_rx_start, byte] {
+			if byte < 0 or byte > 255 or not equal(byte, truncate(byte)) {
+				return _err(s, "received character must be an unsigned byte")
+			}
+			# A new legitimate start bit clears the old buffer/DONE and begins receive.
+			let next = _state(
+				s,
+				true,
+				false,
+				rx_ie(s),
+				false,
+				0,
+				false,
+				tx_ready(s),
+				tx_ie(s),
+				maint(s),
+				tx_data(s),
+				tx_request(s),
+				rx_chars(s),
+				tx_chars(s)
+			)
+			return [@transition, next, [@rx_started, byte], [[@schedule_rx, byte, RX_DELAY_NS]]]
+		}
+		[@rx_done, byte] {
+			let req = false
+			let effects = []
+			if rx_ie(s) {
+				req = true
+				effects = [[@interrupt_request, :rx, LEVEL, RX_VECTOR]]
+			}
+			let next = _state(
+				s,
+				false,
+				true,
+				rx_ie(s),
+				false,
+				byte,
+				req,
+				tx_ready(s),
+				tx_ie(s),
+				maint(s),
+				tx_data(s),
+				tx_request(s),
+				rx_chars(s) + 1,
+				tx_chars(s)
+			)
+			return [@transition, next, [@rx_done, byte], effects]
+		}
+		[@tx_done] {
+			let req = false
+			let effects = [[@tx_output, tx_data(s)]]
+			if tx_ie(s) {
+				req = true
+				effects = append(effects, [@interrupt_request, :tx, LEVEL, TX_VECTOR])
+			}
+			let next = _state(
+				s,
+				rx_busy(s),
+				rx_done(s),
+				rx_ie(s),
+				rdr_enb(s),
+				rx_data(s),
+				rx_request(s),
+				true,
+				tx_ie(s),
+				maint(s),
+				tx_data(s),
+				req,
+				rx_chars(s),
+				tx_chars(s) + 1
+			)
+			return [@transition, next, [@tx_done, tx_data(s)], effects]
+		}
+		[@interrupt_ack, side] {
+			if equal(side, :rx) {
+				let next = _state(
+					s,
+					rx_busy(s),
+					rx_done(s),
+					rx_ie(s),
+					rdr_enb(s),
+					rx_data(s),
+					false,
+					tx_ready(s),
+					tx_ie(s),
+					maint(s),
+					tx_data(s),
+					tx_request(s),
+					rx_chars(s),
+					tx_chars(s)
+				)
+				return [@transition, next, [@interrupt_ack, :rx], []]
+			}
+			if equal(side, :tx) {
+				let next = _state(
+					s,
+					rx_busy(s),
+					rx_done(s),
+					rx_ie(s),
+					rdr_enb(s),
+					rx_data(s),
+					rx_request(s),
+					tx_ready(s),
+					tx_ie(s),
+					maint(s),
+					tx_data(s),
+					false,
+					rx_chars(s),
+					tx_chars(s)
+				)
+				return [@transition, next, [@interrupt_ack, :tx], []]
+			}
+			return _err(s, "interrupt acknowledgement side must be rx or tx")
+		}
+		_ {
+			return _err(s, "unknown KL11 event")
+		}
+	}
+}
+
+export(
+	:TKS,
+	:TKB,
+	:TPS,
+	:TPB,
+	:RX_VECTOR,
+	:TX_VECTOR,
+	:LEVEL,
+	:BUSY,
+	:DONE,
+	:IE,
+	:RDR_ENB,
+	:MAINT,
+	:RX_DELAY_NS,
+	:TX_DELAY_NS,
+	:new,
+	:rx_busy,
+	:rx_done,
+	:rx_ie,
+	:rdr_enb,
+	:rx_data,
+	:rx_request,
+	:tx_ready,
+	:tx_ie,
+	:maint,
+	:tx_data,
+	:tx_request,
+	:rx_chars,
+	:tx_chars,
+	:tks_word,
+	:tps_word,
+	:transition
+)

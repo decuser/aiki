@@ -1,21 +1,199 @@
 package "pdp11_40_machine_005"
 
+let fixed = import("machine/ffi")
 let observer_mod = import("./observe/observer")
 let panel = import("./ky11_d/panel")
 let control = import("./kd11_a/control")
+let processor_mod = import("./kd11_a/processor")
+let regs = import("./kd11_a/registers")
+let psw = import("./kd11_a/psw")
+let bus_port = import("./kd11_a/bus_port")
 let unibus_mod = import("./unibus/unibus")
+let memory_mod = import("./core_memory/memory")
+let power_mod = import("./power_system/power")
+let kw11_mod = import("./kw11_l/clock")
+let kw11_sm = import("./kw11_l/state_machine")
+let kl11_mod = import("./kl11/kl11")
+let kl11_sm = import("./kl11/state_machine")
+let kt11_mod = import("./kt11_d/kt11_d")
+let rk11_mod = import("./rk11/rk11")
+let rk11_sm = import("./rk11/state_machine")
+let scheduler_mod = import("./timing/scheduler")
 
 let M_PANEL = 0
 let M_CONTROL = 1
-let M_UNIBUS = 2
-let M_OBSERVER = 3
+let M_PROCESSOR = 2
+let M_UNIBUS = 3
+let M_MEMORY = 4
+let M_POWER = 5
+let M_KW11 = 6
+let M_KL11 = 7
+let M_KT11 = 8
+let M_RK11 = 9
+let M_OBSERVER = 10
+let M_TIMING = 11
+
+let DEFAULT_MEMORY_WORDS = 32768
+
+let new_with_memory_words = (observer, memory_words) {
+	let bus = unibus_mod.new(observer)
+	let memory = memory_mod.new(memory_words, observer)
+	let timeline = scheduler_mod.new()
+	let memory_status = memory_mod.status(memory)
+	let admitted = unibus_mod.attach_device_fast_bound(bus, :core_memory, 0, memory_status[1], (cycle, address, data) {
+		return memory_mod.respond(memory, cycle, address, data)
+	}, (cycle, address, data) {
+		if equal(cycle, :dati) {
+			return memory_mod.respond_dati_fast(memory, address)
+		}
+		return memory_mod.respond_admitted(memory, cycle, address, data)
+	}, (cycle, address, data) {
+		return memory_mod.respond_dati_unaccounted(memory, address)
+	}, (count, last_address, last_data) {
+		return memory_mod.commit_dati_batch(memory, count, last_address, last_data)
+	}, memory_mod.fast_reader(memory), memory_mod.fast_store(memory))
+	if is_error(admitted) {
+		return admitted
+	}
+	let clock = kw11_mod.new(60, observer)
+	if is_error(clock) {
+		return clock
+	}
+	let clock_admitted = unibus_mod.attach_device_init(
+		bus,
+		:kw11_l,
+		kw11_sm.LKS,
+		kw11_sm.LKS + 1,
+		(cycle, address, data) {
+			return kw11_mod.respond(clock, cycle, address, data)
+		},
+		() {
+			return kw11_mod.init(clock)[0]
+		}
+	)
+	if is_error(clock_admitted) {
+		return clock_admitted
+	}
+	let terminal = kl11_mod.new(observer)
+	let _kl_sync_requests = () {
+		let st = kl11_mod.status(terminal)
+		if st[7] {
+			unibus_mod.request(bus, :kl11_rx, :br4, 0)
+		} else {
+			unibus_mod.cancel_request(bus, :kl11_rx)
+		}
+		if st[10] {
+			unibus_mod.request(bus, :kl11_tx, :br4, 1)
+		} else {
+			unibus_mod.cancel_request(bus, :kl11_tx)
+		}
+		return true
+	}
+	let _kl_apply_effects = (effects) {
+		let i = 0
+		while i < length(effects) {
+			let effect = effects[i]
+			if equal(shape(effect), :schedule) and equal(effect[0], :tx_done) {
+				scheduler_mod.schedule_at(timeline, scheduler_mod.now(timeline) + effect[1], :kl11, :tx_done)
+			}
+			if equal(shape(effect), :schedule_rx) {
+				scheduler_mod.schedule_at(
+					timeline,
+					scheduler_mod.now(timeline) + effect[1],
+					:kl11,
+					[@rx_done, effect[0]]
+				)
+			}
+			i = i + 1
+		}
+		_kl_sync_requests()
+		return true
+	}
+	let terminal_admitted = unibus_mod.attach_device_init(
+		bus,
+		:kl11,
+		kl11_sm.TKS,
+		kl11_sm.TPB + 1,
+		(cycle, address, data) {
+			let response = kl11_mod.respond(terminal, cycle, address, data)
+			if is_error(response) {
+				return response
+			}
+			_kl_apply_effects(kl11_mod.take_effects(terminal))
+			return response
+		},
+		() {
+			scheduler_mod.cancel_owner(timeline, :kl11)
+			let initialized = kl11_mod.init(terminal)
+			_kl_apply_effects(kl11_mod.take_effects(terminal))
+			return initialized[0]
+		}
+	)
+	if is_error(terminal_admitted) {
+		return terminal_admitted
+	}
+	let disk = rk11_mod.new(observer)
+	let disk_admitted = unibus_mod.attach_device_init(
+		bus,
+		:rk11,
+		rk11_sm.RKDS,
+		rk11_sm.RKDB + 1,
+		(cycle, address, data) {
+			let response = rk11_mod.respond(disk, cycle, address, data)
+			if is_error(response) {
+				return response
+			}
+			let effect = rk11_mod.take_effects(disk)
+			if equal(shape(effect), :schedule_completion) {
+				let due = scheduler_mod.now(timeline) + effect[0]
+				scheduler_mod.cancel_owner(timeline, :rk11)
+				scheduler_mod.schedule_at(timeline, due, :rk11, :complete)
+			}
+			return response
+		},
+		() {
+			scheduler_mod.cancel_owner(timeline, :rk11)
+			return rk11_mod.init(disk)
+		}
+	)
+	if is_error(disk_admitted) {
+		return disk_admitted
+	}
+	# The line clock is the first recurring client of the machine event scheduler.
+	let first_tick = truncate((1000000000 + 60 - 1) / 60)
+	let scheduled = scheduler_mod.schedule_at(timeline, first_tick, :kw11_l, :line_pulse)
+	if is_error(scheduled) {
+		return scheduled
+	}
+	let cpu = processor_mod.new(observer)
+	let mmu = kt11_mod.new(observer)
+	return [
+		@machine,
+		panel.new(observer),
+		control.new(observer),
+		cpu,
+		bus,
+		memory,
+		power_mod.new(observer),
+		clock,
+		terminal,
+		mmu,
+		disk,
+		observer,
+		timeline
+	]
+}
 
 let new = (observer) {
-	return [@machine, panel.new(observer), control.new(observer), unibus_mod.new(observer), observer]
+	return new_with_memory_words(observer, DEFAULT_MEMORY_WORDS)
 }
 
 let new_silent = () {
 	return new(observer_mod.silent())
+}
+
+let new_silent_with_memory_words = (memory_words) {
+	return new_with_memory_words(observer_mod.silent(), memory_words)
 }
 
 let new_recording = () {
@@ -30,16 +208,573 @@ let kd11_a_control = (machine) {
 	return machine[M_CONTROL]
 }
 
+let kd11_a_processor = (machine) {
+	return machine[M_PROCESSOR]
+}
+
 let unibus = (machine) {
 	return machine[M_UNIBUS]
+}
+
+let core_memory = (machine) {
+	return machine[M_MEMORY]
+}
+
+let power_system = (machine) {
+	return machine[M_POWER]
+}
+
+let kw11_l = (machine) {
+	return machine[M_KW11]
+}
+
+let kl11 = (machine) {
+	return machine[M_KL11]
+}
+
+let kt11_d = (machine) {
+	return machine[M_KT11]
+}
+
+let rk11 = (machine) {
+	return machine[M_RK11]
 }
 
 let observer = (machine) {
 	return machine[M_OBSERVER]
 }
 
+let timing = (machine) {
+	return machine[M_TIMING]
+}
+
+let virtual_time_ns = (machine) {
+	return scheduler_mod.now(timing(machine))
+}
+
+let _mmu_mode = (machine) {
+	let cpu = kd11_a_processor(machine)
+	let p = processor_mod.phase(cpu)
+	if equal(p, :trap_push_ps) or equal(p, :trap_push_pc) or equal(p, :trap_vector_pc) or equal(p, :trap_vector_ps) {
+		return :kernel
+	}
+	return psw.current_mode(regs.psw(processor_mod.registers(cpu)))
+}
+
+let _cpu_bus = (machine) {
+	let mmu = kt11_d(machine)
+	return bus_port.managed(
+		unibus(machine),
+		(va, access, override_mode, role) {
+			let mode = _mmu_mode(machine)
+			if not equal(override_mode, :none) {
+				mode = override_mode
+			}
+			return kt11_mod.translate_reference(mmu, va, access, mode, role)
+		},
+		(cycle, address, data) {
+			if not kt11_mod.internal(address) {
+				return :not_internal
+			}
+			if equal(cycle, :dati) or equal(cycle, :datip) {
+				let r = kt11_mod.read_internal(mmu, address)
+				if is_error(r) {
+					return r
+				}
+				return r[0]
+			}
+			if equal(cycle, :dato) {
+				let r = kt11_mod.write_internal(mmu, address, data)
+				if is_error(r) {
+					return r
+				}
+				# KT internal register references must not mark the translated page W.
+				let cleared = kt11_mod.clear_last_w(mmu)
+				if is_error(cleared) {
+					return cleared
+				}
+				return 0
+			}
+			return [@error, :kt11d, "KT11-D internal registers require word access"]
+		},
+		() {
+			return kt11_mod.active(mmu)
+		},
+		(mode) {
+			return kt11_mod.stack(mmu, mode)
+		},
+		(mode, value) {
+			return kt11_mod.set_stack(mmu, mode, value)
+		}
+	)
+}
+
+let _execution_state = (machine) {
+	let mode = processor_mod.mode(kd11_a_processor(machine))
+	if equal(mode, :running) {
+		return :running
+	}
+	if equal(mode, :waiting) {
+		return :waiting
+	}
+	return :console
+}
+
+let _sync_control = (machine) {
+	return control.complete_request(kd11_a_control(machine), _execution_state(machine))
+}
+
+let _sync_panel = (machine) {
+	let cpu = kd11_a_processor(machine)
+	let r = processor_mod.registers(cpu)
+	let mode = processor_mod.mode(cpu)
+	let running = equal(mode, :running)
+	let waiting = equal(mode, :waiting)
+	let console = not running and not waiting
+	let address = fixed.number(regs.pc(r))
+	let data = fixed.number(regs.ir(r))
+	if equal(mode, :halted) or equal(mode, :fatal) {
+		data = fixed.number(regs.reg(r, regs.R0))
+	}
+	panel.drive_display(ky11_d(machine), address, data)
+	panel.drive_indicators(ky11_d(machine), running, running or waiting, false, console, false, false)
+	return true
+}
+
+let _service_kw11_interrupt = (machine, level, vector) {
+	let bus = unibus(machine)
+	let requested = unibus_mod.request(bus, :kw11_l, :br6, 0)
+	if is_error(requested) {
+		return requested
+	}
+	let grant = unibus_mod.issue_grant(bus)
+	if is_error(grant) {
+		return grant
+	}
+	if not equal(grant[0], :kw11_l) {
+		return [@interrupt_deferred, :kw11_l]
+	}
+	let a = unibus_mod.sack(bus, :kw11_l)
+	if is_error(a) {
+		return a
+	}
+	let b = unibus_mod.current_master_release(bus)
+	if is_error(b) {
+		return b
+	}
+	let c = unibus_mod.acquire(bus, :kw11_l)
+	if is_error(c) {
+		return c
+	}
+	let pending = processor_mod.request_interrupt(kd11_a_processor(machine), level, fixed.word(vector))
+	if is_error(pending) {
+		return pending
+	}
+	let acknowledged = kw11_mod.interrupt_ack(kw11_l(machine))[0]
+	if is_error(acknowledged) {
+		return acknowledged
+	}
+	let released = unibus_mod.release(bus, :kw11_l)
+	if is_error(released) {
+		return released
+	}
+	return pending
+}
+
+let _sync_kl11_requests = (machine) {
+	let bus = unibus(machine)
+	let status = kl11_mod.status(kl11(machine))
+	if status[7] {
+		unibus_mod.request(bus, :kl11_rx, :br4, 0)
+	} else {
+		unibus_mod.cancel_request(bus, :kl11_rx)
+	}
+	if status[10] {
+		unibus_mod.request(bus, :kl11_tx, :br4, 1)
+	} else {
+		unibus_mod.cancel_request(bus, :kl11_tx)
+	}
+	return true
+}
+
+let _apply_kl11_effects = (machine, effects) {
+	let timeline = timing(machine)
+	let i = 0
+	while i < length(effects) {
+		let effect = effects[i]
+		if equal(shape(effect), :schedule) and equal(effect[0], :tx_done) {
+			let scheduled = scheduler_mod.schedule_at(
+				timeline,
+				virtual_time_ns(machine) + effect[1],
+				:kl11,
+				:tx_done
+			)
+			if is_error(scheduled) {
+				return scheduled
+			}
+		}
+		if equal(shape(effect), :schedule_rx) {
+			let scheduled = scheduler_mod.schedule_at(
+				timeline,
+				virtual_time_ns(machine) + effect[1],
+				:kl11,
+				[@rx_done, effect[0]]
+			)
+			if is_error(scheduled) {
+				return scheduled
+			}
+		}
+		i = i + 1
+	}
+	_sync_kl11_requests(machine)
+	return true
+}
+
+let _service_kl11_interrupt = (machine) {
+	let cpu = kd11_a_processor(machine)
+	# Do not acknowledge a second device request while the CPU still owns a
+	# previously delivered vector. Same-level KL11 TX therefore remains pending
+	# behind the electrically nearer receiver until the next arbitration point.
+	if processor_mod.status(cpu)[9] >= 0 {
+		return true
+	}
+	let bus = unibus(machine)
+	if not unibus_mod.priority_pending(bus) {
+		return true
+	}
+	let grant = unibus_mod.issue_grant(bus)
+	if is_error(grant) {
+		return grant
+	}
+	let device = grant[0]
+	if not equal(device, :kl11_rx) and not equal(device, :kl11_tx) {
+		return [@interrupt_deferred, device]
+	}
+	let a = unibus_mod.sack(bus, device)
+	if is_error(a) {
+		return a
+	}
+	let b = unibus_mod.current_master_release(bus)
+	if is_error(b) {
+		return b
+	}
+	let c = unibus_mod.acquire(bus, device)
+	if is_error(c) {
+		return c
+	}
+	let side = :rx
+	let vector = kl11_sm.RX_VECTOR
+	if equal(device, :kl11_tx) {
+		side = :tx
+		vector = kl11_sm.TX_VECTOR
+	}
+	let pending = processor_mod.request_interrupt(cpu, kl11_sm.LEVEL, fixed.word(vector))
+	if is_error(pending) {
+		return pending
+	}
+	let acknowledged = kl11_mod.interrupt_ack(kl11(machine), side)[0]
+	if is_error(acknowledged) {
+		return acknowledged
+	}
+	let released = unibus_mod.release(bus, device)
+	if is_error(released) {
+		return released
+	}
+	_sync_kl11_requests(machine)
+	return pending
+}
+
+let _apply_kw11_effects = (machine, effects) {
+	let i = 0
+	while i < length(effects) {
+		match effects[i] {
+			[@interrupt_request, level, vector] {
+				let result = _service_kw11_interrupt(machine, level, vector)
+				if is_error(result) {
+					return result
+				}
+			}
+		}
+		i = i + 1
+	}
+	return true
+}
+
+let _rk_cycle = (machine, cycle, address, data) {
+	let bus = unibus(machine)
+	let started = unibus_mod.begin(bus, :rk11, cycle, address, data)
+	if is_error(started) {
+		return started
+	}
+	let serviced = unibus_mod.service(bus)
+	if equal(shape(serviced), :no_response) {
+		unibus_mod.timeout(bus, :rk11)
+		return [@error, :rk11, "NPR transfer addressed non-existent memory"]
+	}
+	if is_error(serviced) {
+		return serviced
+	}
+	let returned = serviced[0]
+	let released = unibus_mod.master_release(bus)
+	if is_error(released) {
+		return released
+	}
+	let complete = unibus_mod.slave_release(bus)
+	if is_error(complete) {
+		return complete
+	}
+	return returned
+}
+
+let _service_rk11_interrupt = (machine) {
+	let d = rk11(machine)
+	if not rk11_mod.status(d)[8] {
+		return true
+	}
+	let cpu = kd11_a_processor(machine)
+	if processor_mod.status(cpu)[9] >= 0 {
+		return true
+	}
+	let bus = unibus(machine)
+	let requested = unibus_mod.request(bus, :rk11_irq, :br5, 0)
+	if is_error(requested) {
+		return requested
+	}
+	let grant = unibus_mod.issue_grant(bus)
+	if is_error(grant) {
+		return grant
+	}
+	if not equal(grant[0], :rk11_irq) {
+		return [@interrupt_deferred, grant[0]]
+	}
+	let a = unibus_mod.sack(bus, :rk11_irq)
+	if is_error(a) {
+		return a
+	}
+	let b = unibus_mod.current_master_release(bus)
+	if is_error(b) {
+		return b
+	}
+	let c = unibus_mod.acquire(bus, :rk11_irq)
+	if is_error(c) {
+		return c
+	}
+	let pending = processor_mod.request_interrupt(cpu, rk11_sm.LEVEL, fixed.word(rk11_sm.VECTOR))
+	if is_error(pending) {
+		return pending
+	}
+	rk11_mod.interrupt_ack(d)
+	return unibus_mod.release(bus, :rk11_irq)
+}
+
+let _complete_rk11 = (machine) {
+	let d = rk11(machine)
+	let f = rk11_sm.last_function(rk11_mod.state(d))
+	let needs_dma = equal(f, rk11_sm.FUNC_READ) or equal(f, rk11_sm.FUNC_WRITE) or equal(f, rk11_sm.FUNC_WRITE_CHECK)
+	let completed = false
+	if needs_dma {
+		let bus = unibus(machine)
+		let requested = unibus_mod.request(bus, :rk11_dma, :npr, 0)
+		if is_error(requested) {
+			return requested
+		}
+		let grant = unibus_mod.issue_grant(bus)
+		if is_error(grant) {
+			return grant
+		}
+		if not equal(grant[0], :rk11_dma) {
+			return [@error, :rk11, "NPR grant lost"]
+		}
+		let a = unibus_mod.sack(bus, :rk11_dma)
+		if is_error(a) {
+			return a
+		}
+		let b = unibus_mod.current_master_release(bus)
+		if is_error(b) {
+			return b
+		}
+		let c = unibus_mod.acquire(bus, :rk11_dma)
+		if is_error(c) {
+			return c
+		}
+		completed = rk11_mod.complete(d, (address) {
+			return _rk_cycle(machine, :dati, address, 0)
+		}, (address, value) {
+			return _rk_cycle(machine, :dato, address, value)
+		})
+		let released = unibus_mod.release(bus, :rk11_dma)
+		if is_error(released) {
+			return released
+		}
+	} else {
+		# SEEK, DRIVE RESET, WRITE LOCK, and READ CHECK complete as device
+		# events. They do not perform NPR memory transfers.
+		completed = rk11_mod.complete(d, (address) {
+			return [@error, :rk11, "unexpected DMA read for non-NPR function"]
+		}, (address, value) {
+			return [@error, :rk11, "unexpected DMA write for non-NPR function"]
+		})
+	}
+	if is_error(completed) {
+		return completed
+	}
+	return _service_rk11_interrupt(machine)
+}
+
+# Machine virtual-time/event processing. Timed devices schedule observable
+# transitions on this timeline; they are not advanced from host wall time.
+let _kw11_next_due = (machine) {
+	let status = kw11_mod.status(kw11_l(machine))
+	let frequency = status[0]
+	let ordinal = status[6] + 1
+	return truncate(((ordinal * 1000000000) + frequency - 1) / frequency)
+}
+
+let _dispatch_due = (machine, event) {
+	if equal(event[2], :kw11_l) and equal(event[3], :line_pulse) {
+		let pulse = kw11_mod.line_pulse(kw11_l(machine))
+		if is_error(pulse[0]) {
+			return pulse[0]
+		}
+		let applied = _apply_kw11_effects(machine, pulse[1])
+		if is_error(applied) {
+			return applied
+		}
+		return scheduler_mod.schedule_at(timing(machine), _kw11_next_due(machine), :kw11_l, :line_pulse)
+	}
+	if equal(event[2], :rk11) and equal(event[3], :complete) {
+		return _complete_rk11(machine)
+	}
+	if equal(event[2], :kl11) {
+		if equal(event[3], :tx_done) {
+			let completed = kl11_mod.transmit_done(kl11(machine))
+			if is_error(completed[0]) {
+				return completed[0]
+			}
+			return _apply_kl11_effects(machine, completed[1])
+		}
+		if equal(shape(event[3]), :rx_done) {
+			let completed = kl11_mod.receive_done(kl11(machine), event[3][0])
+			if is_error(completed[0]) {
+				return completed[0]
+			}
+			return _apply_kl11_effects(machine, completed[1])
+		}
+	}
+	return [@error, :timing_scheduler, "unknown scheduled machine event"]
+}
+
+let _process_due = (machine) {
+	let keep_going = true
+	while keep_going {
+		let due = scheduler_mod.take_due(timing(machine))
+		if equal(length(due), 0) {
+			keep_going = false
+		} else {
+			let i = 0
+			while i < length(due) {
+				let dispatched = _dispatch_due(machine, due[i])
+				if is_error(dispatched) {
+					return dispatched
+				}
+				i = i + 1
+			}
+		}
+	}
+	return true
+}
+
+let advance_time = (machine, elapsed_ns) {
+	if elapsed_ns < 0 or not equal(elapsed_ns, truncate(elapsed_ns)) {
+		return [@error, :timing_scheduler, "elapsed virtual time must be a non-negative integer"]
+	}
+	let timeline = timing(machine)
+	let target = virtual_time_ns(machine) + elapsed_ns
+	let walking = true
+	while walking {
+		let next = scheduler_mod.next_due(timeline)
+		if equal(next, :none) or next > target {
+			walking = false
+		} else {
+			let step = next - virtual_time_ns(machine)
+			let advanced = scheduler_mod.advance(timeline, step)
+			if is_error(advanced) {
+				return advanced
+			}
+			let processed = _process_due(machine)
+			if is_error(processed) {
+				return processed
+			}
+		}
+	}
+	let remainder = target - virtual_time_ns(machine)
+	if remainder > 0 {
+		let advanced = scheduler_mod.advance(timeline, remainder)
+		if is_error(advanced) {
+			return advanced
+		}
+	}
+	return [@advanced, elapsed_ns, virtual_time_ns(machine)]
+}
+
+let _advance_cpu_time = (machine, before_ns) {
+	let cpu = kd11_a_processor(machine)
+	if not processor_mod.timing_known(cpu) {
+		return [@error, :kd11a_timing, "instruction timing is not available for this execution path"]
+	}
+	let elapsed = processor_mod.guest_ns(cpu) - before_ns
+	return advance_time(machine, elapsed)
+}
+
+let kl11_receive = (machine, byte) {
+	let started = kl11_mod.host_receive(kl11(machine), byte)
+	if is_error(started[0]) {
+		return started[0]
+	}
+	let applied = _apply_kl11_effects(machine, started[1])
+	if is_error(applied) {
+		return applied
+	}
+	return started[0]
+}
+
+let kl11_output = (machine) {
+	return kl11_mod.output(kl11(machine))
+}
+
+let rk11_attach = (machine, unit, path) {
+	return rk11_mod.attach_path(rk11(machine), unit, path)
+}
+
+let rk11_status = (machine) {
+	return rk11_mod.status(rk11(machine))
+}
+
 let set_switch = (machine, value) {
 	return panel.set_switch(ky11_d(machine), value)
+}
+
+let _apply_power_effects = (machine, effects) {
+	let i = 0
+	while i < length(effects) {
+		let effect = effects[i]
+		match shape(effect) {
+			:ac_lo {
+				unibus_mod.set_ac_lo(unibus(machine), effect[0])
+			}
+			:dc_lo {
+				unibus_mod.set_dc_lo(unibus(machine), effect[0])
+			}
+			:init {
+				unibus_mod.set_init(unibus(machine), effect[0])
+			}
+			:power_event {
+				processor_mod.request_power_event(kd11_a_processor(machine), effect[0])
+			}
+		}
+		i = i + 1
+	}
+	return true
 }
 
 let set_power = (machine, position) {
@@ -47,7 +782,30 @@ let set_power = (machine, position) {
 	if is_error(signal) {
 		return signal
 	}
-	return [@dependency, :kd11_a_power_control, signal]
+	let transitioned = power_mod.set_switch(power_system(machine), position)
+	if is_error(transitioned[0]) {
+		return transitioned[0]
+	}
+	_apply_power_effects(machine, transitioned[1])
+	_sync_panel(machine)
+	return transitioned[0]
+}
+
+# Advance one architecturally visible H742 power-sequencing transition. This is
+# deliberately not host-clock timing: it exposes AC LO/DC LO order for stepping.
+let power_step = (machine) {
+	let transitioned = power_mod.advance(power_system(machine))
+	if is_error(transitioned[0]) {
+		return transitioned[0]
+	}
+	_apply_power_effects(machine, transitioned[1])
+	let status = power_mod.status(power_system(machine))
+	if equal(status[0], :off) {
+		processor_mod.halt(kd11_a_processor(machine))
+	}
+	_sync_control(machine)
+	_sync_panel(machine)
+	return transitioned[0]
 }
 
 let set_enable_halt = (machine, position) {
@@ -56,8 +814,13 @@ let set_enable_halt = (machine, position) {
 		return signal
 	}
 	let result = control.set_enable_halt(kd11_a_control(machine), position)
-	if equal(shape(result), :cpu_request) {
-		return [@error, :dependency, :kd11_a_execution, result]
+	if equal(shape(result), :cpu_request) and equal(result[0], :halt_after_instruction) {
+		# Host control is sampled between architectural instruction steps. Stopping
+		# here therefore represents the requested after-instruction boundary.
+		processor_mod.halt(kd11_a_processor(machine))
+		_sync_control(machine)
+		_sync_panel(machine)
+		return [@cpu_control, :halted_after_instruction]
 	}
 	return result
 }
@@ -67,10 +830,122 @@ let _apply_completion = (machine, result) {
 		return result
 	}
 	let action = result[0]
-	if equal(action, :load_adrs) or equal(action, :exam) or equal(action, :dep) or equal(action, :exam_timeout) {
+	if equal(action, :load_adrs) {
+		# LOAD ADRS changes the console/bus address display only. It does not
+		# transfer data and therefore must not overwrite the DATA display.
+		let current = panel.status(ky11_d(machine))
+		panel.drive_display(ky11_d(machine), result[1], current[4])
+	}
+	if equal(action, :exam) or equal(action, :dep) or equal(action, :exam_timeout) {
 		panel.drive_display(ky11_d(machine), result[1], result[2])
 	}
 	return result
+}
+
+let _physical_cycle = (machine, cycle, address, data) {
+	let bus = unibus(machine)
+	let started = unibus_mod.begin(bus, :kd11_a, cycle, address, data)
+	if is_error(started) {
+		return started
+	}
+	let serviced = unibus_mod.service(bus)
+	if equal(shape(serviced), :no_response) {
+		unibus_mod.timeout(bus, :kd11_a)
+		return serviced
+	}
+	if is_error(serviced) {
+		return serviced
+	}
+	let returned = serviced[0]
+	let released = unibus_mod.master_release(bus)
+	if is_error(released) {
+		return released
+	}
+	let complete = unibus_mod.slave_release(bus)
+	if is_error(complete) {
+		return complete
+	}
+	return [@cpu_bus_ok, returned, address]
+}
+
+let _complete_console_bus = (machine, request) {
+	if equal(request[0], :dati) {
+		let address = request[1]
+		let result = _physical_cycle(machine, :dati, address, 0)
+		if equal(shape(result), :no_response) {
+			return _apply_completion(machine, control.timeout_examine(kd11_a_control(machine), address))
+		}
+		if is_error(result) {
+			return result
+		}
+		return _apply_completion(
+			machine,
+			control.complete_examine(kd11_a_control(machine), address, result[0])
+		)
+	}
+	if equal(request[0], :dato) {
+		let address = request[1]
+		let data = request[2]
+		let result = _physical_cycle(machine, :dato, address, data)
+		if equal(shape(result), :no_response) {
+			return [@error, :kd11a, "console deposit timed out"]
+		}
+		if is_error(result) {
+			return result
+		}
+		return _apply_completion(
+			machine,
+			control.complete_deposit(kd11_a_control(machine), address, data)
+		)
+	}
+	return [@error, :kd11a, "unsupported console UNIBUS request"]
+}
+
+let _start_request = (machine, request) {
+	let bus = unibus(machine)
+	unibus_mod.set_init(bus, true)
+	unibus_mod.set_init(bus, false)
+	if equal(request[3], :clear_only) {
+		processor_mod.halt(kd11_a_processor(machine))
+		_sync_control(machine)
+		_sync_panel(machine)
+		return [@cpu_control, :system_reset]
+	}
+	let address = fixed.word(request[2])
+	let result = processor_mod.start(kd11_a_processor(machine), address)
+	_sync_control(machine)
+	_sync_panel(machine)
+	return result
+}
+
+let _continue_request = (machine, request) {
+	let cpu = kd11_a_processor(machine)
+	let result = processor_mod.continue_run(cpu)
+	if equal(request[1], :single_instruction) {
+		let stepped = processor_mod.step_instruction(cpu, _cpu_bus(machine))
+		if is_error(stepped) {
+			return stepped
+		}
+		if equal(processor_mod.mode(cpu), :running) {
+			processor_mod.halt(cpu)
+		}
+		_sync_control(machine)
+		_sync_panel(machine)
+		return [@cpu_single_instruction, stepped]
+	}
+	_sync_control(machine)
+	_sync_panel(machine)
+	return result
+}
+
+let _complete_cpu_request = (machine, request) {
+	if equal(request[0], :start) {
+		return _start_request(machine, request)
+	}
+	if equal(request[0], :continue) {
+		return _continue_request(machine, request)
+	}
+	return [@error, :kd11a, "unsupported processor control request"]
 }
 
 let press = (machine, action) {
@@ -80,15 +955,15 @@ let press = (machine, action) {
 	}
 	let result = control.handle_action(kd11_a_control(machine), action, signal[2])
 	if equal(shape(result), :unibus_request) {
-		return [@error, :dependency, :kd11_a_unibus_integration, result]
+		return _complete_console_bus(machine, result)
 	}
 	if equal(shape(result), :cpu_request) {
-		return [@error, :dependency, :kd11_a_execution, result]
+		return _complete_cpu_request(machine, result)
 	}
 	return _apply_completion(machine, result)
 }
 
-# Later cuts use these only after the real component has completed the request.
+# These remain useful to focused control tests and future asynchronous devices.
 let complete_examine = (machine, address, data) {
 	return _apply_completion(machine, control.complete_examine(kd11_a_control(machine), address, data))
 }
@@ -101,19 +976,175 @@ let complete_deposit = (machine, address, data) {
 	return _apply_completion(machine, control.complete_deposit(kd11_a_control(machine), address, data))
 }
 
+let _cpu_powered_for_execution = (machine) {
+	let phase = power_mod.status(power_system(machine))[0]
+	return equal(phase, :on) or equal(phase, :powering_down)
+}
+
+let cpu_step_state = (machine) {
+	if not _cpu_powered_for_execution(machine) {
+		return [@cpu_stopped, :power]
+	}
+	let cpu = kd11_a_processor(machine)
+	let serviced = _service_kl11_interrupt(machine)
+	if is_error(serviced) {
+		return serviced
+	}
+	let rk_serviced = _service_rk11_interrupt(machine)
+	if is_error(rk_serviced) {
+		return rk_serviced
+	}
+	let before_ns = processor_mod.guest_ns(cpu)
+	let result = processor_mod.step_state(cpu, _cpu_bus(machine))
+	let advanced = _advance_cpu_time(machine, before_ns)
+	if is_error(advanced) {
+		return advanced
+	}
+	_sync_control(machine)
+	_sync_panel(machine)
+	return result
+}
+
+let cpu_step_instruction = (machine) {
+	if not _cpu_powered_for_execution(machine) {
+		return [@cpu_stopped, :power]
+	}
+	let cpu = kd11_a_processor(machine)
+	let serviced = _service_kl11_interrupt(machine)
+	if is_error(serviced) {
+		return serviced
+	}
+	let rk_serviced = _service_rk11_interrupt(machine)
+	if is_error(rk_serviced) {
+		return rk_serviced
+	}
+	let before_ns = processor_mod.guest_ns(cpu)
+	let result = processor_mod.step_instruction(cpu, _cpu_bus(machine))
+	let advanced = _advance_cpu_time(machine, before_ns)
+	if is_error(advanced) {
+		return advanced
+	}
+	_sync_control(machine)
+	_sync_panel(machine)
+	return result
+}
+
+let cpu_run = (machine, budget) {
+	if not _cpu_powered_for_execution(machine) {
+		return [@cpu_stopped, :power]
+	}
+	let cpu = kd11_a_processor(machine)
+	let completed = 0
+	let last = [@cpu_run, 0, processor_mod.mode(cpu), regs.pc(processor_mod.registers(cpu))]
+	let running = true
+	while completed < budget and running {
+		let processed = _process_due(machine)
+		if is_error(processed) {
+			return processed
+		}
+		let serviced = _service_kl11_interrupt(machine)
+		if is_error(serviced) {
+			return serviced
+		}
+		let rk_serviced = _service_rk11_interrupt(machine)
+		if is_error(rk_serviced) {
+			return rk_serviced
+		}
+		let next_due = scheduler_mod.next_due(timing(machine))
+		let remaining = budget - completed
+		let before_ns = processor_mod.guest_ns(cpu)
+		if equal(next_due, :none) {
+			last = processor_mod.run(cpu, _cpu_bus(machine), remaining)
+		} else {
+			let horizon = next_due - virtual_time_ns(machine)
+			if horizon <= 0 {
+				let due_now = _process_due(machine)
+				if is_error(due_now) {
+					return due_now
+				}
+			} else {
+				last = processor_mod.run_until_time(cpu, _cpu_bus(machine), remaining, horizon)
+			}
+		}
+		if is_error(last) {
+			return last
+		}
+		let advanced = _advance_cpu_time(machine, before_ns)
+		if is_error(advanced) {
+			return advanced
+		}
+		let delta = last[0]
+		completed = completed + delta
+		if delta <= 0 or not equal(processor_mod.mode(cpu), :running) {
+			running = false
+		}
+	}
+	_sync_control(machine)
+	_sync_panel(machine)
+	return [@cpu_run, completed, processor_mod.mode(cpu), regs.pc(processor_mod.registers(cpu))]
+}
+
+let cpu_halt = (machine) {
+	let result = processor_mod.halt(kd11_a_processor(machine))
+	_sync_control(machine)
+	_sync_panel(machine)
+	return result
+}
+
+let cpu_status = (machine) {
+	return processor_mod.status(kd11_a_processor(machine))
+}
+
+# Modern supervisor diagnostic path. This is not KD11-A execution.
+let diagnostic_bus_cycle = (machine, cycle, address, data) {
+	let result = _physical_cycle(machine, cycle, address, data)
+	if is_error(result) or equal(shape(result), :no_response) {
+		return result
+	}
+	return [@diagnostic_bus_cycle, cycle, address, result[0]]
+}
+
+let diagnostic_bus_timeout = (machine) {
+	return unibus_mod.timeout(unibus(machine), :diagnostic)
+}
+
 export(
 	:new,
+	:new_with_memory_words,
 	:new_silent,
+	:new_silent_with_memory_words,
 	:new_recording,
 	:ky11_d,
 	:kd11_a_control,
+	:kd11_a_processor,
 	:unibus,
+	:core_memory,
+	:power_system,
+	:kw11_l,
+	:kl11,
+	:kt11_d,
+	:rk11,
+	:rk11_attach,
+	:rk11_status,
 	:observer,
+	:timing,
+	:virtual_time_ns,
+	:advance_time,
+	:kl11_receive,
+	:kl11_output,
 	:set_switch,
 	:set_power,
+	:power_step,
 	:set_enable_halt,
 	:press,
 	:complete_examine,
 	:timeout_examine,
-	:complete_deposit
+	:complete_deposit,
+	:cpu_step_state,
+	:cpu_step_instruction,
+	:cpu_run,
+	:cpu_halt,
+	:cpu_status,
+	:diagnostic_bus_cycle,
+	:diagnostic_bus_timeout
 )

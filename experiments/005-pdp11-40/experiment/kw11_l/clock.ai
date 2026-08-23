@@ -1,0 +1,102 @@
+package "pdp11_40_kw11_l_005"
+
+let store = import("store")
+let observer_mod = import("../observe/observer")
+let sm = import("./state_machine")
+let invariant = import("./invariants")
+
+let S_STATE = 0
+let S_OBSERVER = 1
+let S_WORDS = 2
+
+let new = (frequency_hz, observer) {
+	let initial = sm.new(frequency_hz)
+	if is_error(initial) {
+		return initial
+	}
+	let clock = store.new(S_WORDS)
+	store.set(clock, S_STATE, initial)
+	store.set(clock, S_OBSERVER, observer)
+	return clock
+}
+
+let _emit = (clock, kind, detail) {
+	let obs = store.get(clock, S_OBSERVER)
+	if observer_mod.enabled(obs) {
+		observer_mod.emit(obs, [@event, :kw11_l, kind, detail])
+	}
+	return true
+}
+
+let _step = (clock, event) {
+	let before = store.get(clock, S_STATE)
+	let t = sm.transition(before, event)
+	if is_error(t[1]) {
+		return [t[1], []]
+	}
+	let valid = invariant.check(t[0])
+	if is_error(valid) {
+		return [valid, []]
+	}
+	store.set(clock, S_STATE, t[0])
+	if observer_mod.enabled(store.get(clock, S_OBSERVER)) {
+		_emit(clock, :transition, [event, before, t[0], t[1], t[2]])
+	}
+	return [t[1], t[2]]
+}
+
+let respond = (clock, cycle, address, data) {
+	if not equal(address, sm.LKS) and not equal(address, sm.LKS + 1) {
+		return [@error, :kw11_l, "address outside KW11-L register"]
+	}
+	if equal(cycle, :dati) {
+		return _step(clock, [@dati])[0]
+	}
+	if equal(cycle, :dato) {
+		return _step(clock, [@dato, data])[0]
+	}
+	# DEC's programming chapter uses CLRB LKS even though the summary table
+	# names only DATI/DATO. Admit the low-byte write as the programmer-visible
+	# form of the same DATO register logic; D06/D07 both reside in the low byte.
+	if equal(cycle, :datob) and equal(address, sm.LKS) {
+		return _step(clock, [@dato, data])[0]
+	}
+	return [@error, :kw11_l, "KW11-L admits DATI, DATO, and low-byte DATOB at LKS"]
+}
+
+let init = (clock) {
+	return _step(clock, [@init])
+}
+
+let line_pulse = (clock) {
+	return _step(clock, [@line_pulse])
+}
+
+let interrupt_ack = (clock) {
+	return _step(clock, [@interrupt_ack])
+}
+
+let advance = (clock, elapsed_ns) {
+	return _step(clock, [@advance, elapsed_ns])
+}
+
+let state = (clock) {
+	return store.get(clock, S_STATE)
+}
+
+let status = (clock) {
+	let s = state(clock)
+	return [
+		@kw11_l_status,
+		sm.frequency(s),
+		sm.register_word(s),
+		sm.interrupt_enable(s),
+		sm.monitor(s),
+		sm.request_pending(s),
+		sm.phase_numerator(s),
+		sm.pulses(s),
+		sm.interrupts(s)
+	]
+}
+
+export(:new, :respond, :init, :line_pulse, :interrupt_ack, :advance, :state, :status)

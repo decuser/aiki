@@ -77,10 +77,20 @@ let transition = (s, event) {
 			return [@transition, next, [@init, asserted], effects]
 		}
 		[@ac_lo, asserted] {
-			return [@transition, [@unibus_fabric_state, attachments(s), init(s), asserted, dc_lo(s)], [@ac_lo, asserted], []]
+			return [
+				@transition,
+				[@unibus_fabric_state, attachments(s), init(s), asserted, dc_lo(s)],
+				[@ac_lo, asserted],
+				[]
+			]
 		}
 		[@dc_lo, asserted] {
-			return [@transition, [@unibus_fabric_state, attachments(s), init(s), ac_lo(s), asserted], [@dc_lo, asserted], []]
+			return [
+				@transition,
+				[@unibus_fabric_state, attachments(s), init(s), ac_lo(s), asserted],
+				[@dc_lo, asserted],
+				[]
+			]
 		}
 		_ {
 			return _err(s, "unknown UNIBUS fabric event")

@@ -1,0 +1,18 @@
+let test = import("test")
+let scheduler = import("./scheduler")
+
+test.run("machine scheduler orders and releases virtual-time events", () {
+	let s = scheduler.new()
+	test.equal(scheduler.now(s), 0)
+	scheduler.schedule_at(s, 20, :b, :later)
+	scheduler.schedule_at(s, 10, :a, :first)
+	test.equal(scheduler.next_due(s), 10)
+	scheduler.advance(s, 9)
+	test.equal(length(scheduler.take_due(s)), 0)
+	scheduler.advance(s, 1)
+	let first = scheduler.take_due(s)
+	test.equal(length(first), 1)
+	test.equal(first[0][2], :a)
+	test.equal(first[0][3], :first)
+	test.equal(scheduler.next_due(s), 20)
+})

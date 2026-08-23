@@ -3,6 +3,7 @@ let net = import("net")
 let str = import("string")
 let system = import("system")
 let term = import("term")
+let keys_mod = import("../host/keys")
 let views = import("../observe/views")
 
 let args = system.args()
@@ -20,21 +21,108 @@ if is_error(endpoint) {
 }
 
 io.write(endpoint, "views\t" + kind + "\n")
-let clear = to_str(chr(27)) + "[2J" + to_str(chr(27)) + "[H"
-let alive = true
-while alive {
-	let line = io.read_line(endpoint)
-	if is_error(line) or equal(shape(line), :end) {
-		alive = false
-	} else {
-		let parts = line |> str.split("\t")
-		if length(parts) >= 2 {
-			io.write(:stdout, clear)
-			println("Aiki PDP-11/40 — detached " + kind)
-			println("------------------------------------------------------------")
-			println(views.decode_text(parts[1]))
+let esc = to_str(chr(27))
+let clear = esc + "[2J" + esc + "[H"
+let erase_line = esc + "[2K"
+let hide_cursor = esc + "[?25l"
+let show_cursor = esc + "[?25h"
+
+let size = term.size(:stdout)
+let columns = 80
+let rows = 24
+if not is_error(size) {
+	columns = size[0]
+	rows = size[1]
+}
+
+let _at = (row, column) {
+	return esc + "[" + to_str(row) + ";" + to_str(column) + "H"
+}
+
+let _clip = (text) {
+	if length(text) <= columns {
+		return text
+	}
+	return str.substring(text, 0, columns)
+}
+
+let snapshot = "waiting for " + kind + "..."
+let _render = () {
+	io.write(:stdout, hide_cursor + clear)
+	let body = snapshot |> str.split("\n")
+	let row = 1
+	let j = 0
+	while row < rows {
+		let text = ""
+		if j < length(body) {
+			text = body[j]
+			j = j + 1
+		}
+		io.write(:stdout, _at(row, 1) + erase_line + _clip(text))
+		row = row + 1
+	}
+	io.write(:stdout, _at(rows, 1) + erase_line + "^O reattach  ^Q close + reattach" + hide_cursor)
+	return true
+}
+
+let _receiver = (endpoint, changed, kind) {
+	let io = import("io")
+	let str = import("string")
+	let views = import("../observe/views")
+	let alive = true
+	while alive {
+		let line = io.read_line(endpoint)
+		if is_error(line) or equal(shape(line), :end) {
+			send(changed, [@closed])
+			alive = false
+		} else {
+			let parts = line |> str.split("\t")
+			if length(parts) >= 2 and equal(parts[0], kind) {
+				send(changed, [@snapshot, views.decode_text(parts[1])])
+			}
 		}
 	}
 }
 
+let changed = channel()
+spawn(_receiver, endpoint, changed, kind)
+let keys = keys_mod.start()
+let raw_state = term.raw(:stdin)
+_render()
+let alive = true
+while alive {
+	select {
+		let event = recv(changed) {
+			match event {
+				[@snapshot, text] {
+					snapshot = text
+					_render()
+				}
+				[@closed] {
+					alive = false
+				}
+			}
+		}
+		let event = recv(keys) {
+			match event {
+				[@input_end] {
+					io.write(endpoint, "reattach\t" + kind + "\n")
+					alive = false
+				}
+				[@input_error, msg] {
+					alive = false
+				}
+				[@key, code] {
+					if equal(code, 15) or equal(code, 17) {
+						io.write(endpoint, "reattach\t" + kind + "\n")
+						alive = false
+					}
+				}
+			}
+		}
+	}
+}
+
+term.restore(raw_state)
+io.write(:stdout, show_cursor + clear)
 io.close(endpoint)
