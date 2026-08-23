@@ -169,11 +169,11 @@ let _replace = (s, er, cs, wc, ba, da, db, act, request, last) {
 	return [@rk11_state, rkds(s), er, cs, wc, ba, da, db, act, request, last]
 }
 
-let reset = (s) {
+let reset_state = (s) {
 	return [@rk11_state, rkds(s), 0, CS_RDY, 0, 0, 0, 0, false, false, FUNC_RESET]
 }
 
-let read = (s, address) {
+let read_register = (s, address) {
 	if equal(address, RKDS) {
 		return rkds(s)
 	}
@@ -308,7 +308,7 @@ let write_word = (s, address, value) {
 			]
 		}
 		if equal(f, FUNC_RESET) {
-			return [@transition, reset(s), [@control_reset]]
+			return [@transition, reset_state(s), [@control_reset]]
 		}
 		if active(s) {
 			return [
@@ -357,7 +357,7 @@ let write = (s, cycle, address, value) {
 	let odd = bits.bit_and(address, 1)
 	let base = address - odd
 	if equal(cycle, :datob) {
-		let current = read(s, base)
+		let current = read_register(s, base)
 		if is_error(current) {
 			return [@transition, s, current]
 		}
@@ -477,8 +477,8 @@ export(
 	:FUNC_DRIVE_RESET,
 	:FUNC_WRITE_LOCK,
 	:new,
-	:reset,
-	:read,
+	:reset_state,
+	:read_register,
 	:write,
 	:with_rkds,
 	:set_transfer_registers,

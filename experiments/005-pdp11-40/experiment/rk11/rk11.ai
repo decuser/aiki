@@ -187,7 +187,7 @@ let respond = (d, cycle, address, data) {
 	let odd = address - (truncate(address / 2) * 2)
 	let base = address - odd
 	if equal(cycle, :dati) or equal(cycle, :datip) {
-		let value = sm.read(state(d), base)
+		let value = sm.read_register(state(d), base)
 		if is_error(value) {
 			return value
 		}
@@ -215,7 +215,7 @@ let respond = (d, cycle, address, data) {
 }
 
 let init = (d) {
-	_set_state(d, sm.reset(state(d)))
+	_set_state(d, sm.reset_state(state(d)))
 	store.set(d, S_EFFECTS, [])
 	refresh_ds(d)
 	return true
