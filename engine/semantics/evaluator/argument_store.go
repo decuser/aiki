@@ -36,8 +36,8 @@ func (e *Evaluator) acquireArgValues(fn value.Value, arity int, env *value.Env) 
 	}
 
 	if !reusableArgTarget(fn) {
-		if counters, ok := e.activeProbe(env).(*Counters); ok {
-			counters.RecordArgDurable()
+		if probe := e.profileProbe(env); probe != nil {
+			probe.RecordArgDurable()
 		}
 		return evaluatedArgs{Values: make([]value.Value, arity)}
 	}
@@ -66,12 +66,8 @@ func (e *Evaluator) acquireArgValues(fn value.Value, arity int, env *value.Env) 
 		values = frame.spill
 	}
 
-	if counters, ok := e.activeProbe(env).(*Counters); ok {
-		if reused {
-			counters.RecordArgFrameReused(promoted)
-		} else {
-			counters.RecordArgFrameNew(promoted)
-		}
+	if probe := e.profileProbe(env); probe != nil {
+		probe.RecordArgFrame(reused, promoted)
 	}
 	return evaluatedArgs{Values: values, Frame: frame}
 }
@@ -138,8 +134,8 @@ func (e *Evaluator) evalCallArgsFor(fn value.Value, node *syntax.Node, env *valu
 	if hasLeading {
 		total++
 	}
-	if counters, ok := e.activeProbe(env).(*Counters); ok {
-		counters.RecordCallArity(total)
+	if probe := e.profileProbe(env); probe != nil {
+		probe.RecordCallArity(total)
 	}
 	args := e.acquireArgValues(fn, total, env)
 	if total == 0 {
@@ -165,8 +161,8 @@ func (e *Evaluator) evalCallArgsFor(fn value.Value, node *syntax.Node, env *valu
 
 func (e *Evaluator) tailCallWithArgs(fn *value.Function, args evaluatedArgs, node *syntax.Node, env *value.Env) *tailCallValue {
 	if args.Frame != nil {
-		if counters, ok := e.activeProbe(env).(*Counters); ok {
-			counters.RecordArgTailTransfer()
+		if probe := e.profileProbe(env); probe != nil {
+			probe.RecordArgTailTransfer()
 		}
 	}
 	return &tailCallValue{Fn: fn, Args: args.Values, ArgFrame: args.Frame, Node: node}

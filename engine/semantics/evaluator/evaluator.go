@@ -79,7 +79,8 @@ type Evaluator struct {
 	runtime         hal.RuntimeContract
 	grammar         *grammar.Grammar
 	binaryOperators map[string]struct{}
-	Counters        *Counters // nil = probes disabled
+	EvalProbe       engine.EvalProbe // nil = AST execution observation disabled
+	Profile         *ProfileProbe    // nil = profiling disabled
 
 	// numberLiterals interns semantic realizations of immutable source NUMBER
 	// tokens by their literal spelling. sync.Map is required because spawn may
@@ -162,10 +163,15 @@ func (e *Evaluator) activeProbe(env *value.Env) engine.SemanticProbe {
 			return probe
 		}
 	}
-	if e.Counters != nil {
-		return e.Counters
+	if e.Profile != nil {
+		return e.Profile
 	}
 	return nil
+}
+
+func (e *Evaluator) profileProbe(env *value.Env) *ProfileProbe {
+	probe, _ := e.activeProbe(env).(*ProfileProbe)
+	return probe
 }
 
 func semanticSite(node *syntax.Node, env *value.Env) engine.SemanticSite {
@@ -230,16 +236,19 @@ func (e *Evaluator) semanticCallHit(fn value.Value, node *syntax.Node, env *valu
 }
 
 func (e *Evaluator) measure(fn value.Value, args []value.Value, node *syntax.Node, env *value.Env, attributed bool) (value.Value, engine.SemanticMeasurement) {
-	var counters *Counters
-	if attributed {
-		counters = NewAttributedCounters()
+	var probe *ProfileProbe
+	if parent, ok := e.activeProbe(env).(*ProfileProbe); ok {
+		probe = parent.childMeasurement(attributed)
 	} else {
-		counters = NewCounters()
+		probe = NewProfileProbe(attributed)
 	}
 	measureEnv := value.NewEnclosedEnv(env)
-	measureEnv.SetSemanticProbe(counters)
+	measureEnv.SetSemanticProbe(probe)
+	// Measurement is a new capture network but remains in the same node identity
+	// universe. The measured call starts causally at the caller's current node.
+	measureEnv.SetProfileCursor(env.GetProfileCursor())
 	result := e.applyFunction(fn, args, node, measureEnv)
-	return result, counters.Measurement()
+	return result, probe.Measurement()
 }
 
 func (e *Evaluator) profileLabelsEnabled() bool {
@@ -278,8 +287,12 @@ func semanticProfileLabels(env *value.Env) engine.ProfileLabels {
 func (e *Evaluator) Eval(node *syntax.Node, env *value.Env) value.Value {
 	e.observer.OnEval(node.Type, "", 0, node.Pos)
 
-	if e.Counters != nil && node.Pos.Line > 0 {
-		e.Counters.CoverHit(env.GetFile(), node.Pos.Line)
+	if e.EvalProbe != nil && node.Pos.Line > 0 {
+		if !e.EvalProbe.Hit(&node.ObservationBinding) {
+			site := semanticSite(node, env)
+			site.Detail = node.Type
+			e.EvalProbe.BindAndHit(node.Type, site, &node.ObservationBinding)
+		}
 	}
 
 	h, ok := handlers[node.Type]

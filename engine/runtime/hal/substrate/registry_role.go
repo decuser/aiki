@@ -74,11 +74,16 @@ func (g *GoRuntime) registerPrimitiveWithContextPolicy(name string, fn BuiltinFu
 	if _, exists := g.lookupBuiltin(name); exists {
 		panic("duplicate compatibility primitive registration: " + name)
 	}
+	ordinal, ok := primitives.ProfileOrdinal(name)
+	if !ok {
+		panic("runtime primitive has no profiling catalog identity: " + name)
+	}
 	g.registryFor(role)[name] = &Builtin{
-		name:         name,
-		fn:           fn,
-		runtime:      g,
-		needsContext: needsContext,
+		name:           name,
+		profileOrdinal: ordinal,
+		fn:             fn,
+		runtime:        g,
+		needsContext:   needsContext,
 	}
 }
 

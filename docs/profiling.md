@@ -115,6 +115,65 @@ mallocs
 gc_cycles
 ```
 
+### Profiling network views
+
+Level zero remains the ordinary flat profile. Direct caller/callee capture is
+opt-in:
+
+```bash
+./aiki profile --counts -depth 1 program.ai
+```
+
+Any positive depth captures the same direct execution edges. Larger numeric
+depths and `full` control post-execution traversal rather than adding
+path-sensitive accounting to the hot path:
+
+```bash
+./aiki profile --counts -depth 2 -from parse program.ai
+./aiki profile --counts -depth full -from parse program.ai
+```
+
+Useful graph queries include:
+
+```bash
+./aiki profile --counts -depth 1 -callers _equal program.ai
+./aiki profile --counts -depth 3 -from evaluate -hops 2 program.ai
+```
+
+Positive-depth reports derive, from the same captured edges, top primitive
+populations, caller/callee edges, true architectural boundary crossings, and
+file/module-library/layer rollups. A boundary crossing is classified from both
+ends of an edge; it is not a separately maintained callee-class counter. Edge
+table overflow is reported explicitly.
+
+The graph does not report a synthetic inclusive/exclusive "cost" from call
+counts. Inclusive/exclusive analysis is only meaningful for measures whose
+semantics support that interpretation.
+
+### Targeted allocation attribution
+
+Allocation attribution is deliberately diagnostic rather than part of routine
+edge capture. Select one registered primitive on a positive-depth run:
+
+```bash
+./aiki profile --counts -depth 1 -alloc-target _append program.ai
+```
+
+Only calls whose callee is that primitive are bracketed with Go
+`runtime.ReadMemStats`. The resulting `alloc_bytes` and `mallocs` deltas are
+attached to the same caller->callee identity already present in the profiling
+network. Call counts are not duplicated, and ordinary level-zero/edge profiles
+do not allocate allocation-attribution storage or perform per-call MemStats
+reads.
+
+This is an expensive, targeted witness. Go MemStats is process-global, so
+unrelated concurrent allocator activity can contaminate a bracket. A bracket is
+also inclusive of work performed inside the selected primitive call; recursively
+nested calls to the same selected primitive can therefore overlap. Do not sum
+these edge deltas as though they partition total program allocation. The normal
+measured-interval `alloc_bytes`/`mallocs` totals and Go allocation pprof remain
+complementary views.
+
 Prelude loading, module-registry setup, lexing, and parsing of the entry program
 occur before that interval. Module work triggered by the measured program is
 inside it.

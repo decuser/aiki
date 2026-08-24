@@ -4,9 +4,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"aiki/engine"
+	"aiki/engine/observe"
 	"aiki/engine/runner"
 )
 
@@ -16,19 +18,44 @@ func Run(args []string) int {
 	countsOnly := fs.Bool("counts", false, "show semantic totals without source-site attribution")
 	cpuPath := fs.String("cpu", "", "write a correlated Go CPU profile")
 	allocsPath := fs.String("allocs", "", "write a Go allocation profile (pprof labels do not apply)")
+	allocTarget := fs.String("alloc-target", "", "attribute allocator deltas to calls of one primitive (requires -depth 1+)")
 	tracePath := fs.String("trace", "", "write a Go runtime trace for the measured evaluation")
+	depthText := fs.String("depth", "0", "profiling graph depth: 0, N, or full")
+	callers := fs.String("callers", "", "show direct callers of a function or primitive")
+	from := fs.String("from", "", "show graph reachable from a function or primitive")
+	hops := fs.Int("hops", -1, "maximum traversal hops for -from (default: -depth; 0 means unrestricted)")
+	top := fs.Int("top", 20, "maximum rows in graph summary sections")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: aiki profile [-counts] [-cpu file] [-allocs file] [-trace file] file.ai")
+		fmt.Fprintln(os.Stderr, "usage: aiki profile [-counts] [-depth 0|N|full] [-callers name] [-from name] [-hops N] [-alloc-target primitive] [-cpu file] [-allocs file] [-trace file] file.ai")
+		return 2
+	}
+	depth, full, err := parseDepth(*depthText)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "profile:", err)
+		return 2
+	}
+	if (*callers != "" || *from != "") && depth == 0 {
+		fmt.Fprintln(os.Stderr, "profile: -callers and -from require -depth 1 or greater")
+		return 2
+	}
+	if *allocTarget != "" && depth == 0 {
+		fmt.Fprintln(os.Stderr, "profile: -alloc-target requires -depth 1 or greater")
+		return 2
+	}
+	if *top < 1 {
+		fmt.Fprintln(os.Stderr, "profile: -top must be at least 1")
 		return 2
 	}
 	run, err := runner.RunProfileDetailed(fs.Arg(0), runner.ProfileOptions{
-		Attributed:    !*countsOnly,
-		CPUProfile:    *cpuPath,
-		AllocsProfile: *allocsPath,
-		TraceFile:     *tracePath,
+		Attributed:       !*countsOnly,
+		CPUProfile:       *cpuPath,
+		AllocsProfile:    *allocsPath,
+		TraceFile:        *tracePath,
+		Depth:            depth,
+		AllocationTarget: *allocTarget,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "profile:", err)
@@ -36,6 +63,26 @@ func Run(args []string) int {
 	}
 	printMeasurement(run.Semantic, !*countsOnly)
 	printSubstrate(run.Substrate)
+	if depth > 0 {
+		printGraph(run.Semantic.Graph, *top)
+		if *allocTarget != "" {
+			printAllocations(run.Semantic.Graph, *allocTarget, *top)
+		}
+		if *callers != "" {
+			printCallers(run.Semantic.Graph, *callers)
+		}
+		if *from != "" {
+			limit := *hops
+			if limit < 0 {
+				if full {
+					limit = 0
+				} else {
+					limit = depth
+				}
+			}
+			printTraversal(run.Semantic.Graph, *from, limit)
+		}
+	}
 	if *cpuPath != "" {
 		fmt.Printf("  cpu profile  %s (labels: aiki_layer, aiki_function, aiki_file, aiki_line, aiki_primitive)\n", *cpuPath)
 	}
@@ -89,13 +136,13 @@ func printMeasurement(m engine.SemanticMeasurement, showSites bool) {
 }
 
 func printCallRealization(c engine.CallRealizationCounts) {
-	total := c.UserEntry + c.Substrate + c.TailReuse + c.TailEnvReuse
+	total := c.Function + c.Primitive + c.TailReuse + c.TailEnvReuse
 	if total == 0 {
 		return
 	}
 	fmt.Println("\nCall realization")
-	fmt.Printf("  %-20s %d\n", "user_entry", c.UserEntry)
-	fmt.Printf("  %-20s %d\n", "substrate", c.Substrate)
+	fmt.Printf("  %-20s %d\n", "function", c.Function)
+	fmt.Printf("  %-20s %d\n", "primitive", c.Primitive)
 	fmt.Printf("  %-20s %d\n", "tail_reuse", c.TailReuse)
 	fmt.Printf("  %-20s %d\n", "tail_env_reuse", c.TailEnvReuse)
 	fmt.Printf("  %-20s %d\n", "arg_arity_0", c.ArgArity0)
@@ -196,4 +243,134 @@ func printSubstrate(s runner.SubstrateStats) {
 	fmt.Printf("  %-12s %d\n", "alloc_bytes", s.AllocBytes)
 	fmt.Printf("  %-12s %d\n", "mallocs", s.Mallocs)
 	fmt.Printf("  %-12s %d\n", "gc_cycles", s.GCs)
+}
+
+func parseDepth(text string) (depth int, full bool, err error) {
+	if text == "full" {
+		return 1, true, nil
+	}
+	n, e := strconv.Atoi(text)
+	if e != nil || n < 0 {
+		return 0, false, fmt.Errorf("invalid -depth %q (want 0, positive integer, or full)", text)
+	}
+	return n, false, nil
+}
+
+func printGraph(g observe.GraphMeasurement, top int) {
+	fmt.Println("\nProfiling network")
+	fmt.Printf("  %-16s %d\n", "nodes", len(g.Nodes))
+	fmt.Printf("  %-16s %d\n", "direct_edges", len(g.Edges))
+	fmt.Printf("  %-16s %d\n", "edge_overflow", g.EdgeOverflow)
+
+	printBoundaryRollup(g)
+	printTopNodes("Top primitives", observe.TopPrimitives(g), top)
+	printTopEdges(g, top)
+	printRollup("File rollup", observe.FileRollup(g), top)
+	printRollup("Module/library rollup", observe.ModuleRollup(g), top)
+	printRollup("Layer rollup", observe.LayerRollup(g), top)
+}
+
+func printBoundaryRollup(g observe.GraphMeasurement) {
+	rows := observe.BoundaryRollup(g)
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Println("\nBoundary crossings")
+	for _, row := range rows {
+		fmt.Printf("  %-14s -> %-14s %d\n", row.From, row.To, row.Count)
+	}
+}
+
+func printTopNodes(title string, rows []observe.NodeCallCount, top int) {
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Printf("\n%s\n", title)
+	if len(rows) > top {
+		rows = rows[:top]
+	}
+	for _, row := range rows {
+		fmt.Printf("  %-32s %d%s\n", observe.NodeDisplayName(row.Node), row.Count, nodeSuffix(row.Node))
+	}
+}
+
+func printTopEdges(g observe.GraphMeasurement, top int) {
+	rows := observe.TopEdges(g)
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Println("\nCaller -> callee (top edges)")
+	if len(rows) > top {
+		rows = rows[:top]
+	}
+	for _, row := range rows {
+		fmt.Printf("  %-24s -> %-24s %d\n", observe.NodeDisplayName(row.Caller), observe.NodeDisplayName(row.Callee), row.Count)
+	}
+}
+
+func printRollup(title string, rows []observe.RollupCount, top int) {
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Printf("\n%s\n", title)
+	if len(rows) > top {
+		rows = rows[:top]
+	}
+	for _, row := range rows {
+		fmt.Printf("  %-44s %d calls (%d nodes)\n", row.Name, row.Count, row.Nodes)
+	}
+}
+
+func printCallers(g observe.GraphMeasurement, query string) {
+	rows := observe.CallersOf(g, query)
+	fmt.Printf("\nCallers of %s\n", query)
+	if len(rows) == 0 {
+		fmt.Println("  <none>")
+		return
+	}
+	for _, row := range rows {
+		fmt.Printf("  %-32s %d%s\n", observe.NodeDisplayName(row.Caller), row.Count, nodeSuffix(row.Caller))
+	}
+}
+
+func printTraversal(g observe.GraphMeasurement, query string, hops int) {
+	rows := observe.TraverseFrom(g, query, hops)
+	if hops > 0 {
+		fmt.Printf("\nSubgraph from %s (depth %d)\n", query, hops)
+	} else {
+		fmt.Printf("\nSubgraph from %s (full)\n", query)
+	}
+	if len(rows) == 0 {
+		fmt.Println("  <none>")
+		return
+	}
+	for _, row := range rows {
+		fmt.Printf("  %-24s -> %-24s %d\n", observe.NodeDisplayName(row.Caller), observe.NodeDisplayName(row.Callee), row.Count)
+	}
+}
+
+func printAllocations(g observe.GraphMeasurement, target string, top int) {
+	rows := observe.AllocationEdges(g)
+	fmt.Printf("\nTargeted allocation attribution for %s\n", target)
+	if len(rows) == 0 {
+		fmt.Println("  <none>")
+	} else {
+		if len(rows) > top {
+			rows = rows[:top]
+		}
+		for _, row := range rows {
+			fmt.Printf("  %-24s -> %-24s alloc_bytes=%d mallocs=%d\n", observe.NodeDisplayName(row.Caller), observe.NodeDisplayName(row.Callee), row.AllocBytes, row.Mallocs)
+		}
+	}
+	if g.AllocationOverflow != 0 {
+		fmt.Printf("  allocation_overflow %d\n", g.AllocationOverflow)
+	}
+}
+
+func nodeSuffix(n observe.Node) string {
+	loc := observe.NodeLocation(n)
+	if loc == "" {
+		return ""
+	}
+	return "  [" + loc + "]"
 }

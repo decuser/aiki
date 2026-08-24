@@ -35,7 +35,8 @@ understanding or deciding language behavior.
    it, and record it before extending the work.
 3. **Evidence before claims.** A cut is not `GATED` until its stated validation has
    actually run. Distinguish inspection, compilation, unit tests, integration
-   tests, race tests, smoke/gold checks, and environment-limited validation.
+   tests, race tests, smoke/gold checks, facade tests, supplied-binary tests, and
+   environment-limited validation.
 4. **Record discoveries as well as edits.** Invalid assumptions, design flaws,
    limitations, measurement artifacts, and unexpected behavior are engineering
    results and must survive the chat.
@@ -56,6 +57,13 @@ understanding or deciding language behavior.
 10. **Keep the user informed during substantial work.** Report meaningful
     checkpoints, discoveries, failures, and validation results. Never imply that
     work continues after the turn has ended.
+11. **Use overlays for code delivery.** Normal code delivery from the assistant is
+    an overlay containing only added or modified repository-relative files, not a
+    repackaged repository and never `.git`.
+12. **Treat the assistant environment as an evidence-producing environment.** It
+    need not reproduce the authoritative build environment exactly. Use the
+    strongest valid evidence available and state precisely what remains for the
+    user's gate.
 
 ## Project lifecycle
 
@@ -144,6 +152,56 @@ For non-coding Aiki work — design discussion, paper review, proposal developme
 planning, or code review without edits — update the history only when the work
 produces a durable decision, finding, or next action not already captured elsewhere.
 
+## Baselines, binaries, and overlays
+
+Keep these artifacts distinct:
+
+- **Baseline** — a full repository snapshot supplied for inspection and work.
+- **Binary** — a current `aiki` executable supplied by the user for behavioral
+  tests when the assistant cannot build the repository locally.
+- **Overlay** — the normal assistant delivery artifact for code changes. It
+  contains only files intentionally added or modified during the cut, rooted at
+  repository-relative paths.
+
+Do not substitute one for another.
+
+### Overlay contract
+
+When delivering code changes, create a compressed tar archive that unpacks into
+a single directory. Entering that directory should expose repository-root paths
+directly, for example:
+
+```text
+aiki-cut12-overlay/
+    engine/
+    experiments/
+    lib/
+    docs/
+```
+
+Only paths actually added or modified belong in the overlay. Do not include the
+rest of the repository merely for convenience.
+
+Never include `.git/` in an overlay. Git state belongs to the user's working
+repository, not to the transfer artifact.
+
+A tar overlay does not cleanly represent file deletion. If the cut requires one
+or more files to be removed, state those deletions explicitly in the delivery
+message. Do not hide deletions in a manifest or assume the user will infer them.
+
+Before delivery, verify that:
+
+- all paths are repository-relative beneath the overlay directory;
+- the archive contains only intended added or modified files;
+- `.git/` is absent;
+- disposable build products, extraction debris, and temporary harnesses are absent
+  unless intentionally part of the repository change;
+- the archive extracts cleanly; and
+- a SHA-256 is calculated for the delivered archive.
+
+Normal coding delivery is an overlay, not a replacement full-source tarball,
+unless the user explicitly requests a full snapshot.
+
 ## Starting or resuming work
 
 When substantial Aiki work begins:
@@ -153,8 +211,10 @@ When substantial Aiki work begins:
    describes its current state.
 3. Read the latest relevant entries in `docs/session-history.md`.
 4. Read the controlling proposal and any audit-finding IDs it cites.
-5. Inspect Git status, branch, and relevant tree state before making changes.
-6. Continue from the recorded next action and update session history as durable
+5. Inspect Git status, branch, and relevant tree state when Git metadata is
+   available, but do not depend on Git metadata being part of delivered artifacts.
+6. Locate and use a user-supplied current `aiki` binary when one is available.
+7. Continue from the recorded next action and update session history as durable
    state changes.
 
 Do not ask the user to repeat information that the repository record already
@@ -200,6 +260,11 @@ git config --global merge.ff false
 Release tags are separate from project branches. Tags identify exact release
 commits; non-fast-forward merges preserve bounded development lines.
 
+The assistant may inspect Git metadata to understand branch, history, provenance,
+and working-tree state. It does not deliver `.git`, recreate repository history
+inside overlays, or treat an overlay as a branch. When Git operations remain for
+the user, state the exact commands separately from the overlay.
+
 ## Validation
 
 Use the strongest relevant evidence for the cut. The standard repository gate is
@@ -218,6 +283,46 @@ go test ./...                 Go tests
 race checks                   concurrent packages when relevant
 ```
 
+### Toolchain asymmetry
+
+The user's build environment is authoritative for the repository gate. At present,
+Aiki requires Go 1.24 or later, while the assistant environment may provide Go
+1.23. Do not repeatedly attempt to force a Go 1.24 build through an incompatible
+Go 1.23 toolchain.
+
+Instead:
+
+1. Use a current user-supplied `aiki` binary for Aiki-side tests whenever possible.
+2. Run Go tests or tools that are actually compatible with the available Go
+   version.
+3. Use focused disposable facades or harnesses when they faithfully exercise the
+   logic under test without pretending to reproduce the full repository build.
+4. Use static inspection where execution is not possible.
+5. State exactly which validation classes passed, failed, or were not run.
+6. Leave the authoritative `make validate` result to the user's Go 1.24+ build
+   environment when the assistant cannot run it.
+
+A typical environment-limited report may therefore read:
+
+```text
+supplied aiki binary: PASS
+focused facade: PASS
+compatible Go tests: PASS
+Go 1.24 source build: NOT RUN in assistant environment
+make validate: USER GATE
+```
+
+### Facade validation
+
+A facade is a disposable test harness used when the real package or repository
+cannot be built locally because of environment constraints. It is useful evidence
+only when it faithfully preserves the behavior or mechanics being tested.
+
+Facade results must be identified as facade results. They do not equal
+`make validate`, do not establish repository-wide correctness, and should not be
+included in the overlay unless the facade itself is an intentional repository
+artifact.
+
 When environment constraints prevent the authoritative gate, record exactly what
 was run and what remains unverified. A locally compatible harness is useful
 evidence but must not be described as the full gate.
@@ -225,6 +330,29 @@ evidence but must not be described as the full gate.
 For non-coding work, validation means that decisions and findings are internally
 consistent, rationale is recorded, open questions have dispositions, and the next
 action is explicit.
+
+## Cut delivery workflow
+
+For a normal coding cut:
+
+1. Receive or inspect the current baseline and any supplied current `aiki` binary.
+2. Read the controlling repository record and define one bounded cut.
+3. Make the smallest coherent change in the working tree.
+4. Run the strongest available local evidence: supplied-binary tests, compatible
+   Go tests, focused tests, facades when justified, and inspection.
+5. Update durable repository records when the cut produces a durable decision,
+   finding, validation result, or restart state.
+6. Build an overlay containing only added and modified repository-relative files.
+7. Verify the overlay contents and extraction.
+8. Calculate the overlay SHA-256.
+9. Deliver the overlay together with:
+   - its SHA-256;
+   - the validation actually performed;
+   - any validation that remains for the user; and
+   - an explicit list of files the user must remove, if the cut includes deletions.
+10. The user applies the overlay and runs the authoritative gate, normally
+    `make validate`.
+11. Only after the stated gate passes may the cut be called `GATED`.
 
 ## Handoff and delivery
 

@@ -4,6 +4,7 @@ package hal
 
 import (
 	"aiki/engine"
+	"aiki/engine/observe"
 	"aiki/engine/semantics/value"
 	"aiki/engine/syntax"
 	"aiki/engine/syntax/grammar"
@@ -52,15 +53,18 @@ type AsyncFaultSource interface {
 // Most builtins ignore this; intrinsics (import, export, apply, load, spawn)
 // use it to access the evaluator, grammar, and environment.
 type EvalContext struct {
-	Env               *value.Env
-	Node              *syntax.Node
-	Grammar           *grammar.Grammar
-	Probe             engine.SemanticProbe
-	Measure           func(fn value.Value, args []value.Value, attributed bool) (value.Value, engine.SemanticMeasurement)
-	Labels            engine.ProfileLabels
-	WithProfileLabels func(labels engine.ProfileLabels, restore engine.ProfileLabels, fn func())
-	AsyncFault        <-chan *value.Fault
-	ReportAsyncFault  func(*value.Fault)
+	Env                   *value.Env
+	Node                  *syntax.Node
+	Grammar               *grammar.Grammar
+	Probe                 engine.SemanticProbe
+	ProfileCursor         observe.Cursor
+	ProfileCall           func(fn value.Value, caller observe.Cursor) observe.Cursor
+	ProfileAllocationCall func(caller, callee observe.Cursor, call func() value.Value) value.Value
+	Measure               func(fn value.Value, args []value.Value, attributed bool) (value.Value, engine.SemanticMeasurement)
+	Labels                engine.ProfileLabels
+	WithProfileLabels     func(labels engine.ProfileLabels, restore engine.ProfileLabels, fn func())
+	AsyncFault            <-chan *value.Fault
+	ReportAsyncFault      func(*value.Fault)
 	// Eval is a callback to evaluate AST nodes. Used by apply, spawn.
 	Eval func(*syntax.Node, *value.Env) value.Value
 }
@@ -97,4 +101,13 @@ type ProfileLabelState interface {
 // ProfileNamed optionally supplies a stable substrate name for a callable.
 type ProfileNamed interface {
 	ProfileName() string
+}
+
+// ProfilePrimitive is implemented by registered runtime primitives. The
+// ordinal is assigned once from the authoritative primitive catalog during
+// runtime registration so profiling dispatch can identify primitives without
+// a steady-state name lookup.
+type ProfilePrimitive interface {
+	ProfileNamed
+	ProfilePrimitiveOrdinal() uint32
 }

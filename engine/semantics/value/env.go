@@ -200,6 +200,7 @@ type Env struct {
 	scope            Scope
 	authority        Authority
 	semanticProbe    observe.SemanticProbe // dynamic profiling context
+	profileCursor    observe.Cursor        // dynamic profiling call identity
 	cold             *envCold
 
 	envKind          observe.EnvKind
@@ -235,6 +236,7 @@ func NewEnclosedEnv(outer *Env) *Env {
 		stack:         outer.stack,
 		stackLimit:    outer.stackLimit,
 		semanticProbe: outer.semanticProbe,
+		profileCursor: outer.profileCursor,
 		envKind:       observe.EnvKindEnclosed,
 	}
 	env.recordPhysical()
@@ -251,6 +253,7 @@ func NewEnclosedEnvWithScope(outer *Env, scope Scope) *Env {
 		stack:         outer.stack,
 		stackLimit:    outer.stackLimit,
 		semanticProbe: outer.semanticProbe,
+		profileCursor: outer.profileCursor,
 		envKind:       observe.EnvKindEnclosed,
 	}
 	env.recordPhysical()
@@ -279,6 +282,7 @@ func NewIsolatedEnclosedEnvWithAuthority(outer *Env, authority Authority) *Env {
 		stack:         &stack,
 		stackLimit:    &limit,
 		semanticProbe: outer.semanticProbe,
+		profileCursor: outer.profileCursor,
 		envKind:       observe.EnvKindIsolated,
 	}
 	env.recordPhysical()
@@ -298,6 +302,7 @@ func NewCallEnv(lexicalOuter, caller *Env) *Env {
 		stack:         caller.stack,
 		stackLimit:    caller.stackLimit,
 		semanticProbe: caller.semanticProbe,
+		profileCursor: caller.profileCursor,
 		envKind:       observe.EnvKindCall,
 	}
 	env.recordPhysical()
@@ -321,6 +326,7 @@ func (e *Env) ResetCallEnv(lexicalOuter, caller *Env) {
 	e.scope = lexicalOuter.scope
 	e.authority = lexicalOuter.authority
 	e.semanticProbe = caller.semanticProbe
+	e.profileCursor = caller.profileCursor
 	e.cold = nil
 	e.envKind = observe.EnvKindCall
 	e.bindingHighwater = 0
@@ -432,6 +438,21 @@ func (e *Env) SetSemanticProbe(probe observe.SemanticProbe) {
 // GetSemanticProbe returns the dynamic semantic profiling context.
 func (e *Env) GetSemanticProbe() observe.SemanticProbe {
 	return e.semanticProbe
+}
+
+// SetProfileCursor sets the dynamic profiling call identity for this environment.
+func (e *Env) SetProfileCursor(cursor observe.Cursor) {
+	if e != nil {
+		e.profileCursor = cursor
+	}
+}
+
+// GetProfileCursor returns the dynamic profiling call identity.
+func (e *Env) GetProfileCursor() observe.Cursor {
+	if e == nil {
+		return observe.Cursor{}
+	}
+	return e.profileCursor
 }
 
 // GetScope returns the scope.
