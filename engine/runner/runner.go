@@ -60,6 +60,21 @@ func RunSource(filename, source string) error {
 }
 
 func runSourceWithRuntime(filename, source string, programArgs []string, rt *substrate.GoRuntime) error {
+	return runSourceWithRuntimeProbe(filename, source, programArgs, rt, nil)
+}
+
+// RunWithEvalProbeRuntime executes an Aiki source file while routing AST
+// execution-entry observations to the supplied nervous-system endpoint. The
+// probe owns no accounting state; callers typically supply observe.EvalCapture.
+func RunWithEvalProbeRuntime(filename string, probe engine.EvalProbe, rt *substrate.GoRuntime, programArgs ...string) error {
+	source, err := os.ReadFile(filename)
+	if err != nil {
+		return fmt.Errorf("reading file: %w", err)
+	}
+	return runSourceWithRuntimeProbe(filename, string(source), programArgs, rt, probe)
+}
+
+func runSourceWithRuntimeProbe(filename, source string, programArgs []string, rt *substrate.GoRuntime, evalProbe engine.EvalProbe) error {
 	// Load grammar
 	g, err := grammar.Load("grammar.ebnfx", syntax.EbnfxSource, "grammar.help", syntax.HelpSource)
 	if err != nil {
@@ -111,71 +126,9 @@ func runSourceWithRuntime(filename, source string, programArgs []string, rt *sub
 	userEnv.SetSource(source)
 	ev := evaluator.New(rt, nil)
 	ev.SetGrammar(g)
+	ev.EvalProbe = evalProbe
 	result := ev.Eval(ast, userEnv)
 	return executionResultError(result)
-}
-
-// RunWithCounters executes an Aiki source file with counter probes enabled.
-// Returns the counters after execution for coverage/profiling analysis.
-func RunWithCounters(filename string, counters *evaluator.Counters) (*evaluator.Counters, error) {
-	rt := substrate.NewGoRuntime()
-	defer rt.CloseAllResources()
-	return RunWithCountersRuntime(filename, counters, rt)
-}
-
-// RunWithCountersRuntime executes a counter-instrumented Aiki source file in
-// the supplied runtime. The caller owns the runtime's lifetime and cleanup.
-func RunWithCountersRuntime(filename string, counters *evaluator.Counters, rt *substrate.GoRuntime) (*evaluator.Counters, error) {
-	source, err := os.ReadFile(filename)
-	if err != nil {
-		return counters, fmt.Errorf("reading file: %w", err)
-	}
-
-	g, err := grammar.Load("grammar.ebnfx", syntax.EbnfxSource, "grammar.help", syntax.HelpSource)
-	if err != nil {
-		return counters, fmt.Errorf("loading grammar: %w", err)
-	}
-
-	if err := initModuleRegistry(g, rt); err != nil {
-		return counters, fmt.Errorf("initializing registry: %w", err)
-	}
-
-	preludeEnv := value.NewEnvWithScope(value.ScopePrelude)
-	preludeEnv.SetAuthority(rt.AuthorityForSource("engine/runtime/prelude/prelude.ai"))
-	if err := loadPrelude(g, rt, preludeEnv); err != nil {
-		return counters, fmt.Errorf("loading prelude: %w", err)
-	}
-
-	userScope := value.ScopeUser
-	if libpath.IsBlessedLibPath(filename) {
-		userScope = value.ScopePrelude
-	}
-	userEnv := value.NewEnclosedEnvWithScope(preludeEnv, userScope)
-	userEnv.SetAuthority(rt.AuthorityForSource(filename))
-
-	lexer := syntax.NewLexer(g, filename, string(source), nil)
-	tokens, err := lexer.Tokenize()
-	if err != nil {
-		return counters, fmt.Errorf("lexer: %w", err)
-	}
-
-	parser := syntax.NewParser(g, tokens, string(source), nil)
-	ast, err := parser.Parse()
-	if err != nil {
-		return counters, fmt.Errorf("parser: %w", err)
-	}
-
-	userEnv.SetFile(filename)
-	userEnv.SetSource(string(source))
-	ev := evaluator.New(rt, nil)
-	ev.SetGrammar(g)
-	ev.Counters = counters
-	result := ev.Eval(ast, userEnv)
-	if err := executionResultError(result); err != nil {
-		return counters, err
-	}
-
-	return counters, nil
 }
 
 // loadPrelude parses and evaluates the prelude.

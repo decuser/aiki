@@ -27,18 +27,32 @@ func halApply(args []value.Value, ctx *hal.EvalContext) value.Value {
 		return value.NewFault("apply: second argument must be list, got %s", listVal.Type())
 	}
 
-	// Dispatch based on function type
-	switch f := fn.(type) {
-	case *value.Function:
-		semanticHitDetail(ctx, engine.SemanticCall, funcName(f))
-		return applyUserFunction(f, list.Elements, ctx)
-	case hal.ContextCallable:
-		return f.CallWithContext(list.Elements, ctx)
-	case value.Callable:
-		return f.Call(list.Elements)
-	default:
-		return value.NewFault("apply: first argument must be function, got %s", fn.Type())
+	// Dispatch based on function type. The execution path remains the intrinsic's
+	// existing direct dispatch; profiling only attaches the already-resolved
+	// caller/callee cursor to that transition.
+	targetCtx := ctx
+	if ctx != nil && ctx.ProfileCall != nil {
+		child := *ctx
+		child.ProfileCursor = ctx.ProfileCall(fn, ctx.ProfileCursor)
+		targetCtx = &child
 	}
+	call := func() value.Value {
+		switch f := fn.(type) {
+		case *value.Function:
+			semanticHitDetail(ctx, engine.SemanticCall, funcName(f))
+			return applyUserFunction(f, list.Elements, targetCtx)
+		case hal.ContextCallable:
+			return f.CallWithContext(list.Elements, targetCtx)
+		case value.Callable:
+			return f.Call(list.Elements)
+		default:
+			return value.NewFault("apply: first argument must be function, got %s", fn.Type())
+		}
+	}
+	if ctx != nil && targetCtx != nil && ctx.ProfileAllocationCall != nil {
+		return ctx.ProfileAllocationCall(ctx.ProfileCursor, targetCtx.ProfileCursor, call)
+	}
+	return call()
 }
 
 // funcName returns a function's name for diagnostics, or a placeholder when
@@ -68,6 +82,9 @@ func applyUserFunction(fn *value.Function, args []value.Value, ctx *hal.EvalCont
 
 	callEnv := value.NewCallEnv(fnEnv, ctx.Env)
 	callEnv.SetSemanticProbe(ctx.Probe)
+	if ctx.ProfileCursor.Node() != 0 {
+		callEnv.SetProfileCursor(ctx.ProfileCursor)
+	}
 
 	for i, param := range fn.Params {
 		callEnv.Set(param, args[i])

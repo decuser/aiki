@@ -2011,3 +2011,570 @@ validate` remains the authoritative closeout gate for this reconciliation.
   A whole-tree Aiki test walk exceeded the analysis execution window after all
   completed suites remained green. The user's `make validate` is the authoritative
   integrated gate.
+
+## 2026-08-23 — Profiling Network Cut P1 nervous-system foundation
+
+- Started `profiling-network` work from baseline commit `732db8e` and installed
+  the current `ai/README.md` working method supplied for this project.
+- Refined the active profiling-network proposal around three hard invariants:
+  one accounting authority after migration; capture each fact once and derive
+  thereafter; legacy accountants may serve as temporary migration oracles but
+  may not dictate the network's anatomy or survive as permanent dual writes.
+- Split migration from foundation. Cut P1 builds only the neutral nervous system;
+  semantic/site migration is P2, realization-accountant migration is P3, and
+  reporting/closeout is P4.
+- Added `engine/observe/network.go`: source-safe node identity, immutable node
+  classification metadata, schema-assigned event/measure IDs, explicit execution
+  cursors carrying caller `NodeID`, preallocated atomic flat storage, and a
+  bounded preallocated open-addressed direct-edge table with explicit overflow.
+  No existing accountant is wired to or duplicated into the network in P1.
+- Identity is not a bare name: node kind plus authority/source identity separates
+  same-named primitives/functions and same-named functions at different source
+  sites. Caller identity is explicit cursor state rather than reconstruction from
+  environment frame names.
+- Corrected an edge-table concurrency defect during local testing: after losing
+  an empty-slot CAS, a writer must re-read the same slot before probing onward or
+  concurrent first insertion can create duplicate entries for one edge.
+- Local evidence (Go 1.23 disposable facade because the repository requires Go
+  1.24): complete `engine/observe` package `go test -race` PASS; focused network
+  suite `go test -race -count=20` PASS; steady-state existing-edge capture reports
+  0 allocations/run. Repository Go 1.24 build and `make validate` were not run in
+  the assistant environment.
+- Cut P1 remains **ACTIVE** pending the user's authoritative `make validate` gate.
+  If that gate passes, next action is Cut P2: migrate semantic/source-site
+  accounting to the network with temporary exact-parity comparison, then remove
+  the old semantic/site accounting path in the same cut.
+
+## 2026-08-23 — Profiling Network P1 gate and P2A semantic/site migration candidate
+
+- User reported the authoritative `make validate` gate PASS for Cut P1. Cut P1
+  is therefore GATED.
+- Refined the former broad P2 into two serial cuts. P2A moves semantic totals and
+  source attribution to the network first; P2B then wires explicit execution
+  identity and direct call edges. This keeps each cut coherent and prevents
+  legacy semantic/site accounting from dictating call-graph design.
+- P2A adds network-native semantic event IDs and scoped event capture. In
+  attributed mode an event is captured once as `(site node,event)` and flat
+  totals are derived from scoped observations at snapshot time. The flat atomic
+  event slot is intentionally not also incremented.
+- Added source-site network subjects (`NodeSite`) with immutable file/position,
+  function, detail, and source metadata. The site cache performs identity
+  registration only; all counts remain in the network's bounded preallocated
+  scoped-event table.
+- Removed semantic scalar counters, `siteKey`/`siteCounter`, and attributed-site
+  maps from legacy `Counters`. Production profiling now routes semantic work only
+  to `SemanticCapture`; the remaining `Counters` object is explicitly temporary
+  realization/coverage machinery for P3. A `ProfileProbe` migration adapter owns
+  no accounting state and forwards only still-unmigrated realization facts.
+- Coverage remains separate because it is a test-tool coverage facility, not an
+  Aiki profiling fact governed by this proposal.
+- Local Go 1.23-compatible evidence used the working-method workaround rather
+  than attempting a Go 1.24 repository build: `engine/observe` was copied into a
+  disposable Go 1.23 facade and `go test -race -count=20 ./engine/observe` PASS.
+  New tests prove attributed capture does not dual-write the flat event slot and
+  that same-printable source sites remain distinct.
+- A broader copied-tree Go 1.23 test attempt was blocked by unavailable external
+  module downloads (`github.com/chzyer/readline`, `github.com/gofrs/flock`), not
+  by source compilation evidence. Authoritative repository validation remains
+  the user's `make validate` gate.
+- Cut P2A remains ACTIVE pending user gate. If it passes, next action is P2B:
+  explicit function/primitive identity and caller->callee edge wiring.
+
+## 2026-08-23 — Profiling Network P2A user-gate compile correction
+
+- The user's authoritative P2A `make validate` reached Go compilation after
+  treecheck PASS and exposed one stale evaluator test reference:
+  `ev.Profile.Measurement().Counts.CallSnapshot()` no longer compiles because
+  semantic `Counts` is now a network-derived `observe.SemanticCounts` snapshot
+  and call-realization accounting remains, temporarily, in the distinct
+  `Measurement().Calls` field.
+- Corrected only the stale test assertion to read `ev.Profile.Measurement().Calls`.
+  This does not add an accountant or compatibility path; it aligns the test with
+  the already-existing measurement boundary used by the P2A migration adapter.
+- Repository search found no other `Measurement().Counts.CallSnapshot` reference.
+- P2A remains **ACTIVE** pending a fresh authoritative `make validate`; the prior
+  gate attempt is not counted as a pass. P1 remains GATED.
+
+## 2026-08-23 — Profiling Network Cut P2A gated
+
+- User authoritative `make validate` gate PASS after the focused stale-test fix.
+- Acceptance witnesses exercised the unchanged level-zero profile surface:
+  selfhost-three-level semantic totals remained arithmetic 1289910,
+  comparison 1911310, call 8701738, iteration 1005458, index 1443452,
+  with send/receive/store read/store write all zero; the PDP-11 operational
+  witness remained arithmetic 688, comparison 804, call 4461, iteration 193,
+  index 904, store_read 225, store_write 153.
+- Cut P2A is GATED. Next action: Cut P2B execution identity and direct call
+  edges. Legacy realization accountants remain intentionally untouched until P3.
+
+## 2026-08-23 — Profiling Network Cut P2B implementation ready for user gate
+
+- Wired the P1 execution cursor/edge substrate into real evaluator call
+  boundaries without consulting call-stack names or environment frames.
+- Node identity is session-scoped rather than process-global. `NodeRegistry`
+  carries a compact token; source-defined function values cache `(registry
+  token, NodeID)` and therefore use integer loads after first encounter while
+  remaining safe if the same value is observed in a different profiling
+  identity space. Nested profile measurements share the parent registry so
+  cached IDs remain valid without making node identity global state.
+- Function nodes use source file/line/column plus function kind/name; synthetic
+  functions with no source identity receive an instance identity. Same
+  printable names do not collapse.
+- Runtime primitives receive a stable one-based profiling ordinal from the
+  authoritative `runtime/primitives` catalog at runtime registration. Each
+  profile pre-registers catalog nodes once and steady-state primitive dispatch
+  resolves ordinal -> NodeID by array indexing; no name map lookup occurs on
+  the call edge path.
+- Dynamic `observe.Cursor` state now follows `value.Env` call execution.
+  Ordinary calls, tail-call jumps, and the existing `_apply` intrinsic direct
+  dispatch record caller->callee edges. `_apply` keeps its established direct
+  execution path; `EvalContext` carries observation-only cursor/call hooks so
+  profiling does not create a new call execution model.
+- Per-node call totals and architectural boundary crossings are post-run
+  derivations from captured edges. No primitive-call or boundary-crossing
+  counter was added. Same-boundary edges are excluded from the derived
+  crossing view.
+- Existing `NewProfileProbe` remains depth-flat; edge capture is opt-in through
+  `NewProfileProbeWithDepth` until the reporting/CLI cut exposes `-depth`.
+- Go 1.23 workaround evidence: a copied tree with only the go directive lowered
+  to 1.23 and disposable local stubs for unavailable readline/flock modules
+  compiled the affected evaluator/substrate/value/observe/primitives packages.
+  Focused race tests for derived edge views, same-name identity, and zero-allocation
+  steady-state call capture PASS. A standalone evaluator facade produced
+  `<main> -> g -> f -> _equal` with the `_equal` incoming total derived as 1 and
+  boundary crossings derived as `function -> runtime: 1`. A focused substrate
+  test confirms `_apply` carries the target cursor while retaining direct
+  dispatch.
+- Cut P2B remains ACTIVE pending authoritative user `make validate` and optional
+  profile-surface exercise. No realization accountant was migrated in this cut.
+
+## 2026-08-23 — Profiling Network Cut P2B gated; P3A number migration candidate
+
+- User authoritative gate PASS for P2B: repository validation completed with
+  2222/2222 Aiki tests, enginesmoke coverage 32 productions/10 inputs, behavior
+  smoke 48/48, and enginesmoke structural check 10 inputs. Focused Go race tests
+  also PASS for `engine/observe`, `engine/semantics/evaluator`, and
+  `engine/runtime/hal/substrate`.
+- The unchanged level-zero selfhost profile remained semantically stable:
+  arithmetic 1289910, comparison 1911310, call 8701738, iteration 1005458,
+  index 1443452. P2B is therefore GATED.
+- Began P3 as smaller serial realization-accountant cuts. P3A migrates number
+  realization first; P3B call realization, P3C list realization, and P3D
+  environment realization follow independently so an old accountant cannot
+  force a distortion into the network.
+- P3A registers arithmetic-result and call-return numeric realization as
+  schema-assigned network events. Existing evaluator numeric choke points now
+  write those facts directly to the network. The legacy `Counters` numeric
+  fields, mutators, and snapshots were removed in the same cut; number report
+  DTOs are derived from the network snapshot. No numeric dual-write path exists.
+- The numeric classifications themselves were preserved because they describe
+  real existing representation outcomes at authoritative evaluator boundaries;
+  no numeric execution or representation change was introduced to retain them.
+- Go 1.23 workaround evidence: copied affected files into the existing disposable
+  facade with local readline/flock API stubs. `go test -race ./engine/observe
+  ./engine/semantics/evaluator` PASS; substrate package compile-only check PASS.
+  Full substrate tests in the facade are invalid because the disposable flock
+  stub does not implement locking semantics; that unrelated failure is not used
+  as evidence. Building the full CLI facade is also blocked by the intentionally
+  minimal readline stub.
+- P3A remains ACTIVE pending authoritative `make validate` plus profile parity
+  witnesses for the Number arithmetic realization and Number call-return
+  realization sections.
+
+
+
+## 2026-08-23 — Profiling Network P3A gated; P3B call migration candidate
+
+- User authoritative gate for P3A passed. Both established profile witnesses
+  preserved numeric realization exactly: selfhost arithmetic small-integer
+  1,122,252 and call-return small-integer 2,180,700; PDP operational arithmetic
+  small-integer 679, compact-rational 2, and call-return small-integer 1,184.
+  P3A is GATED.
+- P3B design decision: legacy `user_entry` and `substrate` are retired rather
+  than migrated. They represented two `applyFunctionOwned` branches, not the
+  actual function/primitive target population, and omitted direct `_apply` and
+  tail-dispatch structure. The network now defines truthful `function` and
+  `primitive` transition populations.
+- Capture-once rule for call populations: flat profiles record one classified
+  transition event; edge profiles record only the caller->callee edge and derive
+  the population from callee node kinds. No run writes both representations.
+- Tail reuse, tail environment reuse, arity, argument-frame realization, durable
+  argument storage, and tail argument ownership transfer remain intentional
+  realization facts. They are now network events/measures. Frame realization is
+  captured as mutually exclusive new/reused x inline/promoted events and the
+  familiar new/reused/promoted report totals are derived.
+- Corrected a P2B graph defect discovered during P3B reconciliation: the
+  `return <tail-call>` path recorded the semantic/tail-reuse observations but
+  failed to advance the explicit profiling cursor. It now records the same
+  caller->tail-callee transition as the direct tail-jump path.
+- Removed all call accounting fields/mutators/snapshot state from legacy
+  `Counters`; it now retains only not-yet-migrated list/environment accounting
+  plus the separate coverage test-tool state.
+- Assistant evidence using the operative Go-version workaround: copied tree with
+  only the Go directive lowered to 1.23 and disposable local API stubs for the
+  unavailable `readline`/`flock` modules. `go test -race ./engine/observe
+  ./engine/semantics/evaluator` PASS; compile-only `go test -run '^$'
+  ./engine/runtime/hal/substrate ./cmd/subcommands/tools/profile` PASS. Full
+  substrate tests are not claimed because the disposable flock stub does not
+  implement real lock contention semantics.
+- P3B remains ACTIVE pending user `make validate` and profile exercise. Expected
+  intentional report change: Call realization labels `user_entry`/`substrate`
+  become `function`/`primitive`, and their counts may differ because they now
+  describe actual transitions, including tail and direct intrinsic dispatch.
+
+## 2026-08-23 — Profiling Network P3B gated; P3C list migration candidate
+
+- User authoritative gate PASS for P3B: repository validation completed with
+  2222/2222 Aiki tests, enginesmoke coverage 32 productions/10 inputs, behavior
+  smoke 48/48, and enginesmoke structural check 10 inputs. Focused race tests
+  PASS for `engine/observe` and `engine/semantics/evaluator`.
+- P3B profile witnesses confirm the intentional truthful transition semantics:
+  selfhost reports function 4,809,241 and primitive 3,892,499; PDP operational
+  reports function 2,550 and primitive 1,917. Semantic and number realization
+  witnesses remain stable. P3B is GATED.
+- P3C reconciliation found no legacy distortion in the list accountant. The six
+  reported facts are direct outputs of `List.Append` realization: promotion,
+  extension, growth, and fork are physical append events; elements copied and
+  backing slots allocated are numeric measures. They require no execution-model
+  change, list node, or synthetic edge.
+- P3C registers those six facts in the profiling-network schema, records them
+  directly from the existing append realization choke point, and derives the
+  existing `ListRealizationCounts` report DTO from the network snapshot. The
+  legacy list fields, mutator, and snapshot are removed from `Counters`; only
+  environment realization plus separate coverage state remain there.
+- P3C is ACTIVE pending assistant evidence and the user's authoritative
+  `make validate` plus the established selfhost/PDP list-realization witnesses.
+- Assistant Go 1.23 workaround evidence for P3C: copied the four affected code
+  files into the existing disposable facade. `go test -race ./engine/observe
+  ./engine/semantics/evaluator` PASS; focused substrate append-realization test
+  `go test -race ./engine/runtime/hal/substrate -run
+  '^TestAdaptiveAppendRecordsRealizationWithoutEvalContext$' -count=20` PASS;
+  profile-command compile-only check PASS. The focused append test now reads the
+  network-derived `Measurement().Lists` view rather than legacy counters.
+
+## 2026-08-23 — Profiling Network P3C gated; P3D environment migration candidate
+
+- User authoritative gate PASS for P3C: repository validation completed with
+  2222/2222 Aiki tests, enginesmoke coverage 32 productions/10 inputs, behavior
+  smoke 48/48, and enginesmoke structural check 10 inputs. Both established
+  profile witnesses preserved list realization exactly: selfhost 52,928
+  promoted / 209,407 extended / 4,039 grown / 0 forked / 274,328 elements
+  copied / 760,368 backing slots allocated; PDP operational 5 / 15 / 1 / 0 /
+  4 / 28. P3C is GATED.
+- P3D reconciliation found no legacy semantic distortion requiring a design
+  exception. Physical call/enclosed/isolated environment creation, logical call
+  lifetimes including tail reuse, compact binding-block allocation, map
+  promotion, and local new/update are direct realization events at existing
+  environment choke points.
+- The local-size distribution is already derived rather than independently
+  counted. Each logical environment lifetime records monotone high-water
+  crossings at 1, 2, 3, and 5 locals; the profile report derives max-0, max-1,
+  max-2, max-3/4, and max-5+ populations from those crossings and the logical
+  call/physical-enclosed populations. Tail `ResetCallEnv` resets the high-water
+  lifetime, so reused physical frames remain one physical allocation but form a
+  new logical-call observation.
+- P3D registers the surviving environment realization facts as profiling-network
+  events and routes the existing Env observation hooks directly into the network.
+  `Measurement().Envs` is derived from the network snapshot. The legacy
+  environment fields, mutators, and `EnvSnapshot` are removed from `Counters`;
+  `Counters` now contains coverage-tool state only. The one runner-created user
+  enclosed environment, which predates probe attachment, is still explicitly
+  registered through the same network event rather than through a side counter.
+- Focused assistant evidence using the operative Go 1.23 facade: `go test -race
+  ./engine/observe ./engine/semantics/evaluator` PASS; compile-only checks for
+  `engine/runner` and the profile command PASS. A focused environment witness
+  repeated 20 times under `-race` confirms physical vs logical call populations,
+  high-water crossings across a reused tail-call environment, compact allocation,
+  promotion, and local new/update are all read from the network-owned
+  `Measurement().Envs` view.
+- P3D remains ACTIVE pending user `make validate` and the established selfhost/PDP
+  environment-realization witnesses.
+
+## 2026-08-23 — Profiling Network P3D gated; coverage follow-on recorded
+
+- User authoritative gate PASS for P3D: repository validation completed with
+  2222/2222 Aiki tests, enginesmoke coverage 32 productions/10 inputs, behavior
+  smoke 48/48, and enginesmoke structural check 10 inputs. Established selfhost
+  and PDP operational profile witnesses preserved the complete environment
+  realization populations exactly. P3D is GATED.
+- The accountant-removal tranche is complete for profiling: semantic/site,
+  number, call, list, and environment realization accounting are network-owned.
+  The residual evaluator `Counters` state serves the runtime test-coverage path,
+  not profiling.
+- Design decision: do not fold coverage redesign into P4. Coverage combines
+  static anatomy (what could execute) with dynamic observation (what did
+  execute). The profiling network should remain the sole dynamic execution
+  authority, while a static program/AST model should own the coverable-site
+  universe. Coverage should compare those two rather than maintain a second
+  runtime hit accountant or force static responsibility into the network.
+- Follow-on cuts P5A/P5B are added after the current profiling tranche. P5A
+  reconciles the current `CoverHit(file,line)` path, defines a principled static
+  coverable-site model, and determines whether any genuinely missing runtime
+  nerve ending is required. P5B migrates runtime coverage to static anatomy +
+  network observations, removes duplicate runtime coverage accounting, and
+  enriches coverage by file/function/module/library/layer where supported.
+- `enginesmoke --coverage` grammar/engine structural coverage remains a separate
+  concern unless later evidence shows it asks the same execution question.
+- Exact next action: continue with P4 graph production/reporting/closeout; do not
+  start coverage redesign until the P4 tranche is gated.
+
+## 2026-08-23 — Profiling Network P4A graph production candidate
+
+- P3D user gate and both established environment-realization witnesses PASS;
+  P3D is GATED. The profiling accountant-removal tranche is complete.
+- Refined broad P4 into serial P4A (graph production/reporting) and P4B
+  (targeted allocation attribution/closeout) so the optional expensive
+  allocation mechanism cannot dictate the basic network/report design.
+- P4A exposes `-depth 0|N|full`. Positive depths all capture the same direct
+  caller->callee edge authority; N-hop and unrestricted traversal are derived
+  after execution. Level zero remains the existing flat path.
+- Graph reporting derives top primitive call populations, top direct edges,
+  true boundary crossings, file/module-library/layer rollups, direct callers,
+  and reachable subgraphs. No independent report counters are introduced.
+- Deliberately did not manufacture an inclusive/exclusive call “cost”: the
+  network currently owns call populations, not a cost measure for which such a
+  rollup would have a coherent meaning.
+- Disposable Go-1.23 facade evidence: `go test -race ./engine/observe
+  ./engine/semantics/evaluator` PASS; compile-only checks for `engine/runner`
+  and profile command PASS. A disposable facade binary successfully profiled
+  the PDP 60,002-instruction operational witness at depth 1: 428 nodes, 371
+  direct edges, edge_overflow 0; true crossings included function->runtime
+  1688, function->provider 198, function->intrinsic 13, function->host 12,
+  intrinsic->host 6. Top primitives began `_equal` 591, `_length` 238,
+  `_store_get` 225. `-callers _equal` reported `equal` 486 and `is_error` 105;
+  `-depth 2 -from from_base` produced the expected two-hop reachable graph.
+- P4A remains ACTIVE pending overlay delivery and authoritative user gate.
+- The disposable full-tree facade is not used as a selfhost parity oracle:
+  replacing unavailable host dependencies with stubs changes enough module/file
+  behavior to shift the selfhost workload's dynamic counts. The PDP operational
+  witness remains exact under the facade and is used for causal-graph evidence;
+  level-zero selfhost compatibility remains an authoritative user-tree check.
+
+## 2026-08-23 — Profiling Network P4A gated; P4B targeted allocation candidate
+
+- User authoritative gate PASS for P4A: repository validation completed with
+  2222/2222 Aiki tests, enginesmoke coverage 32 productions/10 inputs, behavior
+  smoke 48/48, and enginesmoke structural check 10 inputs. Level-zero selfhost
+  output remained unchanged. PDP operational depth-1 witness produced 428 nodes,
+  371 direct edges, edge_overflow 0, true boundary crossings, expected primitive
+  populations, and direct callers of `_equal`; depth-2 `from_base` traversal
+  produced the expected two-hop reachable graph. P4A is GATED.
+- P4B allocation design keeps allocation measurement optional and on the
+  network's terms. `-alloc-target <primitive>` resolves the registered primitive
+  once to its existing NodeID, requires edge capture, and allocates bounded
+  allocation-edge storage only for that diagnostic run. Calls to the selected
+  primitive are bracketed with `runtime.ReadMemStats`; bytes/mallocs are attached
+  to the existing caller->callee identity. Edge call counts remain the sole call
+  population authority and routine level-0/level-1 profiling has no allocation
+  table or ReadMemStats-per-call path.
+- Allocation-bracket semantics are explicitly diagnostic: runtime MemStats is
+  process-global, so unrelated concurrent allocation can contaminate a bracket;
+  the delta is inclusive of work nested inside the selected primitive call, so
+  recursively nested selected calls can overlap and must not be treated as a
+  partition of total program allocation. Measured-interval substrate totals and
+  Go allocation pprof remain complementary external measurements.
+- Reconciled legacy-disposition wording: `SemanticProbe`/`AttributionProbe` remain
+  useful execution-facing nerve contracts, and `SemanticMeasurement` plus the
+  realization-count structures remain result DTOs. They own no profiling state
+  and are not competing accountants; deleting them merely to satisfy old naming
+  would not improve the single-authority architecture.
+- Assistant Go-1.23 facade evidence so far: race tests PASS for `engine/observe`
+  and `engine/semantics/evaluator`; compile-only checks PASS for `engine/runner`,
+  profile command, and HAL substrate. A real facade run of the list-append
+  workload with `-depth 1 -alloc-target _append` attributed nonzero allocator
+  activity to the existing `append -> _append` edge while retaining the ordinary
+  graph authority.
+- P4B remains ACTIVE pending final focused tests, documentation/overlay delivery,
+  and user `make validate` plus targeted-allocation exercise.
+- Final assistant P4B focused evidence: `go test -race -count=20
+  ./engine/observe ./engine/semantics/evaluator` PASS; the two `_apply`
+  callgraph/allocation-callback tests PASS for 20 race-enabled repetitions;
+  compile-only checks PASS for runner/profile command/substrate. The full
+  substrate suite is not claimed in the facade because the disposable flock
+  stub intentionally cannot satisfy lock-contention tests.
+- Comparative list-append witness: ordinary depth-1 and targeted `_append`
+  runs both produced 283 nodes, 5 direct edges, and 15,001 function->runtime
+  crossings. The targeted run alone added `append -> _append` allocator
+  attribution (about 1.25 MiB / 15k mallocs in this run), confirming optional
+  measurement does not create or alter graph call authority. Exact allocator
+  deltas are intentionally not a golden value.
+- Exact next action: deliver P4B overlay. User runs `make validate`, confirms
+  ordinary level-zero/depth-one behavior remains intact, and exercises
+  `-depth 1 -alloc-target _append extra/profiling/03-list-append.ai` for a
+  nonzero `append -> _append` targeted allocation row. P4B is not GATED until
+  that user evidence passes.
+
+## 2026-08-23 — Profiling Network P4B gated; P5A coverage model reconciled
+
+- User authoritative gate PASS for P4B: repository validation completed with
+  2222/2222 Aiki tests, enginesmoke coverage 32 productions/10 inputs, behavior
+  smoke 48/48, and enginesmoke structural check 10 inputs. Ordinary and targeted
+  15,000-append runs both produced 283 nodes, 5 direct edges, edge_overflow 0,
+  and 15,001 function->runtime crossings. Targeted `_append` attribution added
+  only the allocation dimension (`append -> _append`, nonzero bytes/mallocs),
+  and flat-mode `-alloc-target` was correctly rejected. P4B is GATED; the
+  profiling tranche P1-P4 is complete.
+- P5A inspected the residual runtime coverage path end to end. The old dynamic
+  fact is one `Evaluator.Eval` entry recorded by `CoverHit(file,line)`. Because
+  module import and spawned execution use the same evaluator callback, those
+  executions can participate when the coverage instrumented evaluator is in use.
+- The old summary denominator is not a static coverable universe. It includes
+  every physical line of each file that has at least one runtime hit, excludes
+  files that never receive a hit, and therefore counts comments/blank/
+  punctuation-only lines in observed files while making wholly unobserved files
+  invisible.
+- Existing semantic-work observations are insufficient for exact runtime
+  coverage because arithmetic/call/etc. do not fire for every Eval entry. The
+  one genuine missing dynamic fact is `execution.eval` at a source site.
+- Added an optional evaluator `EvalProbe` nerve and network-owned
+  `observe.EvalCapture`. It records `execution.eval` as scoped network events;
+  the evaluator-side hook owns no accounting state and is nil-gated when unused.
+  P5A does not wire the test command to this nerve, so current coverage behavior
+  remains unchanged until P5B.
+- Added `engine/coverage` as the static anatomy authority. A static coverable
+  site is a source-backed non-`TERMINAL` AST node; line coverage is a rollup of
+  distinct lines containing such sites. Static sites carry file, lexical
+  function, module/library, and semantic-layer coordinates and do not require
+  runtime NodeIDs for unexecuted code. `observe.ModuleFromFile` is now the shared
+  module-coordinate derivation used by dynamic graph and static coverage views.
+- Grammar-production coverage in `enginesmoke` remains separate structural
+  coverage and is not a runtime execution-accounting concern.
+- Assistant Go-1.23 facade evidence: `go test -race ./engine/observe
+  ./engine/coverage ./engine/semantics/evaluator` PASS; observe+coverage also
+  passed 20 race-enabled repetitions, and evaluator passed 5 race-enabled full
+  package repetitions. Unavailable readline/flock dependencies were replaced by
+  disposable API stubs solely in the facade, per the operative working method.
+- P5A remains ACTIVE pending overlay delivery and user `make validate`. Exact
+  next action after gate: P5B wires `aiki test -cover` to static anatomy plus
+  network `execution.eval` observations, removes `Counters`/`CoverHit`, and
+  exposes the agreed coverage rollups without creating another dynamic
+  accountant.
+
+## 2026-08-23 — Profiling Network P5A gated; P5B coverage migration active
+
+- User authoritative gate PASS for P5A: repository validation completed with
+  2222/2222 Aiki tests, enginesmoke coverage 32 productions/10 inputs, behavior
+  smoke 48/48, and enginesmoke structural check 10 inputs. The legacy coverage
+  command also ran successfully and supplied the pre-migration repository-wide
+  witness (57.2%, 14237/24902 physical lines). P5A is GATED.
+- P5B removes the residual evaluator coverage accountant. `aiki test -cover` now
+  shares one network-backed `EvalCapture` across test executions, builds static
+  parsed anatomy separately, and derives coverage by comparing static executable
+  lines with network `execution.eval` observations. `Counters`/`CoverHit` and the
+  `RunWithCounters*` coverage path are removed.
+- Intentional denominator change: the legacy denominator counted every physical
+  line in any file that happened to receive a hit; the replacement denominator
+  counts distinct parsed executable lines and can include wholly unexecuted
+  source selected statically. Example witness: `lib/list` preserves 163 hit lines
+  while changing from 163/257 (63.4%) legacy physical-line coverage to 163/174
+  (93.7%) executable-line coverage. This is an intentional model correction, not
+  lost execution observation.
+- Repository-scope policy was corrected during P5B after review: `engine/coverage`
+  remains portable and contains no Aiki-specific `surface/experiment/example`
+  taxonomy. Generic coverage facts are file/function/module/layer/site plus
+  hit/total. The `aiki test` command alone maps repository paths to report
+  populations (`lib/` supported, `experiments/` experiments,
+  `extra/samples|examples/` examples, remainder auxiliary). This path policy is
+  replaceable for another codebase and does not alter nervous-system identity.
+- Experiments and examples remain coverable/reportable evidence but do not define
+  the supported-library headline. Repository-wide summary also retains an
+  all-executable-Aiki population.
+- Assistant Go-1.23 facade evidence after the policy correction: `go test -race
+  ./engine/coverage ./engine/observe ./engine/semantics/evaluator
+  ./cmd/subcommands/dev/test` PASS. A command-level `lib/list` witness passed
+  53/53 tests and reported supported/list coverage 163/174 (93.7%).
+- P5B remains ACTIVE pending final repository-wide facade exercise, overlay
+  packaging, and authoritative user `make validate`/coverage exercises.
+
+- Final P5B local facade evidence after separating repository policy from the
+  portable coverage model: `go test -race ./cmd/subcommands/dev/test
+  ./engine/coverage ./engine/observe ./engine/semantics/evaluator` PASS. Command
+  witnesses for `lib/list` passed 53/53 tests and produced file/function/module/
+  layer/scope views from the same static anatomy + network hits. The supported
+  library result is 163/174 executable lines (93.7%). Experiment 002 passed
+  216/216 tests and reported its experiment population separately while also
+  showing imported supported-library dependencies. A repository-wide facade
+  coverage run was attempted but exceeded the assistant execution timeout after
+  progressing through the experiment tests; this is not claimed as a full gate.
+- Exact next action: deliver P5B overlay. User applies it, removes
+  `engine/semantics/evaluator/counters.go`, runs `make validate`, then exercises
+  `aiki test -cover ./...` plus selected `-coverview` rollups. P5B remains ACTIVE
+  until that authoritative evidence passes.
+
+## 2026-08-23 — P5B hot-path correction after repository coverage slowdown
+
+- The first P5B handoff was not gated. During the user `aiki test -cover ./...`
+  exercise, coverage became noticeably slower as the run progressed. Treating
+  this as evidence rather than waiting for completion exposed a design flaw in
+  the initial dynamic coverage nerve.
+- Initial P5B `EvalCapture` performed source-site construction plus a mutex/map
+  identity lookup on every `Evaluator.Eval`, followed by insertion/lookup in the
+  generic scoped-event edge table. As the shared repository-wide capture grew,
+  that put growing identity/table work on the hottest evaluator path. This
+  violated the profiling-network rule that steady-state observation use compact
+  identity and bounded preallocated storage.
+- Corrected the design rather than layering a workaround over it. `syntax.Node`
+  now carries only a generic atomic profiling `NodeBinding` cache
+  `(registry token, NodeID)`. On first encounter, `EvalCapture` resolves and
+  registers the source-site node and stores that binding. Every subsequent Eval
+  hit uses the cached integer ID and increments dense, preallocated network-owned
+  node-hit storage. No coverage counts live on the AST object.
+- `Network` now explicitly supports dense node hits as a primitive observation
+  form alongside edges, events, and measures. Coverage uses node hits because
+  the execution fact is occurrence at an already-identified AST site; the
+  previous `execution.eval` scoped-event declaration/storage is superseded.
+- The steady-state evaluator path no longer constructs `SemanticSite`, takes the
+  EvalCapture mutex, performs a Go map lookup, or probes the generic scoped-event
+  table. The slow path occurs only when an AST object lacks a valid binding for
+  the active registry.
+- Assistant Go-1.23 facade evidence after correction: `go test -race
+  ./engine/observe ./engine/coverage ./engine/semantics/evaluator
+  ./cmd/subcommands/dev/test` PASS. `testing.AllocsPerRun` for a cached Eval hit
+  is zero. A disposable 10,000,000-hit witness split into two 5,000,000-hit
+  halves measured 39.79 ms then 39.92 ms, showing no growth with accumulated hit
+  count in the dense path.
+- P5B remains ACTIVE. Exact next action: deliver the P5B hot-path fix overlay on
+  top of the user's current ungated P5B tree. User reruns `make validate` and
+  `aiki test -cover ./...`; acceptance specifically requires that repository-wide
+  coverage no longer exhibits progressive slowdown, then checks scope/module/
+  layer/function views before P5B may be called GATED.
+
+## 2026-08-23 — P5B coverage lifetime correction after rebuilt-binary capacity failure
+
+- User rebuilt `aiki` after the P5B hot-path correction and reran the authoritative repository-wide coverage witness. Ordinary `aiki test ./...` passed 2222/2222 tests in 33.440s. The rebuilt `aiki test -cover ./...` then failed after progressing into Experiment 005 with `panic: profiling node hit outside configured node-hit capacity` from `Network.HitNode` via `EvalCapture.BindAndHit`.
+- This establishes a separate correctness defect from the earlier hot-path slowdown: one fixed-capacity coverage network was incorrectly shared across all independent test-program executions. Repository-wide coverage accumulated unrelated AST-site identities until the network exhausted its node-hit capacity.
+- Corrected the lifetime boundary rather than increasing capacity. Each test program now receives its own bounded `Network`/`EvalCapture`, matching the fresh runtime already created per test file. After a test execution completes, its immutable `EvalSiteCount` observations are appended to analysis-side coverage input; the network itself is not shared across unrelated programs.
+- This preserves the architectural contract: there is still one dynamic nervous system per execution, and coverage analysis merges completed observations. No second runtime accountant or repository-global dynamic counter was introduced.
+- Focused Go-1.23 facade compile/unit evidence for the modified test command passes. P5B remains ACTIVE pending user rebuild, `make validate`, and a successful repository-wide `aiki test -cover ./...` witness without capacity failure or progressive slowdown.
+
+
+## 2026-08-23 — Profiling-network tranche completed after single-authority audit
+
+- User reported final `make validate` PASS after P5B hot-path and lifetime
+  corrections. The authoritative repository-wide witness passed 2222/2222 tests;
+  ordinary `aiki test ./...` took 32.341s and `aiki test -cover ./...` took
+  45.721s, with the coverage run completing without progressive slowdown or
+  node-hit capacity failure.
+- Before closing the tranche, performed a source-level hygiene audit for legacy
+  accountants, duplicate dynamic truth, state-owning adapters, and stale
+  migration vocabulary. Production search found no live `CoverHit`, evaluator
+  profiling `Counters`, `RunWithCounters*`, or old semantic/number/call/list/env
+  accounting subsystem.
+- Confirmed `observe.Network` is the only mutable Aiki execution-accounting
+  substrate. `ProfileProbe`, `SemanticCapture`, and `EvalCapture` route facts
+  into it; registries/bindings cache identity only; measurement/count structs are
+  snapshot/report DTOs; coverage merges immutable per-execution observations
+  only after each nervous-system lifetime ends.
+- Remaining `Counters` in `engine/semantics/value.FixedStore` is unrelated store
+  representation state. Historical mentions in session history and completed
+  proposals are retained as migration evidence.
+- Removed closeout naming debris: evaluator profiling tests/helper names and
+  runner semantic-profile tests no longer use the obsolete `Counters` vocabulary;
+  corrected an attribution comment that incorrectly referred to coverage.
+- Experiment 002's small run-to-run coverage cardinality variation was traced to
+  its intentionally asynchronous operator controller (`spawn` plus interrupt at
+  an instruction boundary), not accepted as unexplained accounting variance.
+- Proposal `profiling-network.md` marked COMPLETED and moved from
+  `proposals/active` to `proposals/completed`. The final architecture has one
+  dynamic nervous system; coverage combines static parsed anatomy with dynamic
+  observations from that system.

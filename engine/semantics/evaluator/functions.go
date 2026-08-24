@@ -2,6 +2,7 @@ package evaluator
 
 import (
 	"aiki/engine"
+	"aiki/engine/observe"
 	"aiki/engine/runtime/hal"
 	"aiki/engine/semantics/value"
 	"aiki/engine/syntax"
@@ -16,15 +17,14 @@ func (e *Evaluator) applyFunction(fn value.Value, args []value.Value, node *synt
 // argFrame is non-nil only for a proven non-escaping user function.
 func (e *Evaluator) applyFunctionOwned(fn value.Value, args []value.Value, argFrame *argFrame, node *syntax.Node, env *value.Env) value.Value {
 	probe := e.semanticCallHit(fn, node, env)
+	callCursor := e.profileCallCursor(fn, env, probe)
 	switch f := fn.(type) {
 	case *value.Function:
-		e.callUserEntry(probe)
-		return e.numberCallResult(e.applyUserFunctionOwned(f, args, argFrame, node, env), probe)
+		return e.numberCallResult(e.applyUserFunctionOwned(f, args, argFrame, node, env, callCursor), probe)
 	case value.Callable:
 		if argFrame != nil {
 			defer e.releaseArgFrame(argFrame)
 		}
-		e.callSubstrate(probe)
 		var result value.Value
 
 		needsContext := true
@@ -43,10 +43,10 @@ func (e *Evaluator) applyFunctionOwned(fn value.Value, args []value.Value, argFr
 				labels.Primitive = named.ProfileName()
 			}
 			e.withProfileLabels(labels, parentLabels, func() {
-				result = e.callSubstrateValue(f, args, node, env, parentLabels, needsContext, probe)
+				result = e.callSubstrateValue(f, args, node, env, parentLabels, needsContext, probe, callCursor)
 			})
 		} else {
-			result = e.callSubstrateValue(f, args, node, env, engine.ProfileLabels{}, needsContext, probe)
+			result = e.callSubstrateValue(f, args, node, env, engine.ProfileLabels{}, needsContext, probe, callCursor)
 		}
 		// Annotate HAL faults with call site location
 		if fault, ok := result.(*value.Fault); ok && fault.File == "" {
@@ -64,74 +64,101 @@ func (e *Evaluator) applyFunctionOwned(fn value.Value, args []value.Value, argFr
 	}
 }
 
-func (e *Evaluator) callSubstrateValue(f value.Callable, args []value.Value, node *syntax.Node, env *value.Env, parentLabels engine.ProfileLabels, needsContext bool, probe engine.SemanticProbe) value.Value {
+func (e *Evaluator) callSubstrateValue(f value.Callable, args []value.Value, node *syntax.Node, env *value.Env, parentLabels engine.ProfileLabels, needsContext bool, probe engine.SemanticProbe, callCursor observe.Cursor) value.Value {
+	p, _ := probe.(*ProfileProbe)
+	callerCursor := env.GetProfileCursor()
 	cf, contextCallable := f.(hal.ContextCallable)
 	if !contextCallable || !needsContext {
-		if probe != nil {
-			if required, ok := f.(hal.RealizationProbeRequired); ok && required.NeedsRealizationProbe() {
-				if probed, ok := f.(hal.ProbeCallable); ok {
-					return probed.CallWithProbe(args, probe)
+		call := func() value.Value {
+			if probe != nil {
+				if required, ok := f.(hal.RealizationProbeRequired); ok && required.NeedsRealizationProbe() {
+					if probed, ok := f.(hal.ProbeCallable); ok {
+						return probed.CallWithProbe(args, probe)
+					}
 				}
 			}
+			return f.Call(args)
 		}
-		return f.Call(args)
+		if p != nil && p.allocationEnabled() {
+			return p.profileAllocationCall(callerCursor, callCursor, call)
+		}
+		return call()
 	}
 
 	ctx := &hal.EvalContext{
-		Env:     env,
-		Node:    node,
-		Grammar: e.grammar,
-		Eval:    e.Eval,
-		Probe:   probe,
-		Labels:  parentLabels,
+		Env:           env,
+		Node:          node,
+		Grammar:       e.grammar,
+		Eval:          e.Eval,
+		Probe:         probe,
+		ProfileCursor: callCursor,
+		ProfileCall: func(target value.Value, caller observe.Cursor) observe.Cursor {
+			if p != nil {
+				return p.callCursor(target, caller)
+			}
+			return observe.Cursor{}
+		},
+		Labels: parentLabels,
 		Measure: func(target value.Value, targetArgs []value.Value, attributed bool) (value.Value, engine.SemanticMeasurement) {
 			return e.measure(target, targetArgs, node, env, attributed)
 		},
 		WithProfileLabels: e.withProfileLabels,
 	}
+	if p != nil && p.allocationEnabled() {
+		ctx.ProfileAllocationCall = p.profileAllocationCall
+	}
 	if faults, ok := e.runtime.(hal.AsyncFaultSource); ok {
 		ctx.AsyncFault = faults.AsyncFaults()
 		ctx.ReportAsyncFault = faults.ReportAsyncFault
 	}
-	return cf.CallWithContext(args, ctx)
+	call := func() value.Value { return cf.CallWithContext(args, ctx) }
+	if p != nil && p.allocationEnabled() {
+		return p.profileAllocationCall(callerCursor, callCursor, call)
+	}
+	return call()
 }
 
-func (e *Evaluator) callUserEntry(probe engine.SemanticProbe) {
-	if counters, ok := probe.(*Counters); ok {
-		counters.UserCallEntry()
+func (e *Evaluator) profileCallCursor(fn value.Value, env *value.Env, probe engine.SemanticProbe) observe.Cursor {
+	p, ok := probe.(*ProfileProbe)
+	if !ok || p.network == nil {
+		return observe.Cursor{}
 	}
-}
-
-func (e *Evaluator) callSubstrate(probe engine.SemanticProbe) {
-	if counters, ok := probe.(*Counters); ok {
-		counters.SubstrateCall()
+	if p.network.Depth < observe.DepthEdges {
+		return p.callCursor(fn, observe.Cursor{})
 	}
+	caller := env.GetProfileCursor()
+	if caller.Node() == 0 {
+		caller = p.rootCursor(env.GetFile())
+		env.SetProfileCursor(caller)
+	}
+	return p.callCursor(fn, caller)
 }
 
 func (e *Evaluator) callTailReuse(env *value.Env) {
-	if counters, ok := e.activeProbe(env).(*Counters); ok {
-		counters.TailCallReuse()
+	if probe := e.profileProbe(env); probe != nil {
+		probe.TailCallReuse()
 	}
 }
 
 func (e *Evaluator) callTailEnvReuse(env *value.Env) {
-	if counters, ok := e.activeProbe(env).(*Counters); ok {
-		counters.TailEnvReuse()
+	if probe := e.profileProbe(env); probe != nil {
+		probe.TailEnvReuse()
 	}
 }
 
 func (e *Evaluator) numberCallResult(result value.Value, probe engine.SemanticProbe) value.Value {
-	if counters, ok := probe.(*Counters); ok {
-		counters.NumberCallResult(result)
+	if p, ok := probe.(*ProfileProbe); ok {
+		p.NumberCallResult(result)
 	}
 	return result
 }
 
-func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Value, initialArgFrame *argFrame, node *syntax.Node, env *value.Env) value.Value {
+func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Value, initialArgFrame *argFrame, node *syntax.Node, env *value.Env, initialCursor observe.Cursor) value.Value {
 	currentFn := fn
 	currentArgs := args
 	currentArgFrame := initialArgFrame
 	callSite := node
+	currentCursor := initialCursor
 	pushed := false
 	var reusableCallEnv *value.Env
 
@@ -160,6 +187,9 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 			e.callTailEnvReuse(callEnv)
 		} else {
 			callEnv = value.NewCallEnv(fnEnv, env)
+		}
+		if currentCursor.Node() != 0 {
+			callEnv.SetProfileCursor(currentCursor)
 		}
 		callEnv.BindCallParams(currentFn.Params, currentArgs)
 
@@ -227,6 +257,9 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 				callEnv.ClearCallParams()
 				e.releaseArgFrame(currentArgFrame)
 			}
+			if p, ok := e.activeProbe(callEnv).(*ProfileProbe); ok {
+				currentCursor = p.callCursor(tc.Fn, currentCursor)
+			}
 			currentFn = tc.Fn
 			currentArgs = tc.Args
 			currentArgFrame = tc.ArgFrame
@@ -245,6 +278,9 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 				if currentArgFrame != nil {
 					callEnv.ClearCallParams()
 					e.releaseArgFrame(currentArgFrame)
+				}
+				if p, ok := e.activeProbe(callEnv).(*ProfileProbe); ok {
+					currentCursor = p.callCursor(tc.Fn, currentCursor)
 				}
 				currentFn = tc.Fn
 				currentArgs = tc.Args

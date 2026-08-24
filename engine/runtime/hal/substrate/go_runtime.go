@@ -29,11 +29,12 @@ type ProbeBuiltinFunc func(args []value.Value, probe engine.SemanticProbe) value
 
 // Builtin is a HAL-level function implementing value.Callable.
 type Builtin struct {
-	name         string
-	fn           BuiltinFunc
-	runtime      *GoRuntime // back-reference for context access
-	needsContext bool
-	probeFn      ProbeBuiltinFunc
+	name           string
+	profileOrdinal uint32
+	fn             BuiltinFunc
+	runtime        *GoRuntime // back-reference for context access
+	needsContext   bool
+	probeFn        ProbeBuiltinFunc
 }
 
 func (b *Builtin) Type() value.Type { return value.FunctionType }
@@ -410,4 +411,5 @@ func (g *GoRuntime) profileContext(labels engine.ProfileLabels) context.Context 
 	return actual.(context.Context)
 }
 
-func (b *Builtin) ProfileName() string { return b.name }
+func (b *Builtin) ProfileName() string             { return b.name }
+func (b *Builtin) ProfilePrimitiveOrdinal() uint32 { return b.profileOrdinal }

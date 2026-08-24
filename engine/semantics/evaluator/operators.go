@@ -129,9 +129,8 @@ func (e *Evaluator) applyOperator(op string, left, right value.Value, node *synt
 }
 
 func (e *Evaluator) numberArithmeticResult(left, right, result *value.Number, env *value.Env) *value.Number {
-	probe := e.activeProbe(env)
-	if counters, ok := probe.(*Counters); ok {
-		counters.NumberArithmeticResult(left, right, result)
+	if probe, ok := e.activeProbe(env).(*ProfileProbe); ok {
+		probe.NumberArithmeticResult(left, right, result)
 	}
 	return result
 }

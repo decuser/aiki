@@ -39,12 +39,12 @@ func TestAdaptiveAppendRestDerivedListCopiesBeforePromotion(t *testing.T) {
 }
 
 func TestAdaptiveAppendRecordsRealizationWithoutEvalContext(t *testing.T) {
-	counters := evaluator.NewCounters()
+	probe := evaluator.NewProfileProbe(false)
 	var v value.Value = &value.List{Elements: []value.Value{}}
 	for i := int64(0); i < 20; i++ {
-		v = halAppendWithProbe([]value.Value{v, value.NewNumber(i, 1)}, counters)
+		v = halAppendWithProbe([]value.Value{v, value.NewNumber(i, 1)}, probe)
 	}
-	got := counters.ListSnapshot()
+	got := probe.Measurement().Lists
 	if got.FrontierPromoted != 1 {
 		t.Fatalf("promoted got %d want 1", got.FrontierPromoted)
 	}
