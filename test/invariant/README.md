@@ -1,43 +1,45 @@
 # Invariant Tests
 
-Verify the machine is shaped correctly — structural properties that must hold.
+Verify that Aiki's declared architecture is still true.
 
-## Executable couplings
+`make invariant` is the dedicated architectural gate. `make test` excludes the
+invariant and boundary packages; `make check` and therefore `make validate`
+require both behavioral tests and architectural invariants.
 
-Each test enforces that two parts of the distribution agree:
+## Rule
 
-1. grammar productions <-> evaluator handlers (`handler_validation_test.go`)
-2. module exports <-> help entries (`lib_help_test.go`)
-3. module exports <-> doc entries (`lib_help_test.go`)
-4. runtime module roots <-> invariant module discovery (`lib_help_test.go`)
-5. help templates <-> function signatures (`lib_help_test.go`)
-6. doc examples <-> stated expected values (`doc_examples_test.go`)
-7. doc entry disposition: every entry is checked or @unchecked (`doc_examples_test.go`)
-8. every shipped module has both help and doc (`lib_help_test.go`, `doc_examples_test.go`)
-9. ebiten import confined to one file (`graphics_boundary_test.go`)
+An invariant belongs here when it protects a structural relationship, layer
+boundary, authoritative metadata join, prohibited representation, or another
+architecture-level contract.
 
-## handler_validation_test.go
+A critical invariant is not considered protected merely because the valid tree
+passes. It must also have a negative test that violates the contract and proves
+the same detector rejects the invalid state with a useful diagnostic.
 
-Verifies grammar-evaluator coupling:
-- Every grammar production has a handler
-- Every token has a handler
-- Missing handlers panic at startup
+## Critical assured contracts
 
-## lib_help_test.go
+- HAL metadata identity/capability/profile coherence, including negative graph mutations.
+- HAL runtime host-binding coverage and three-name contract, including missing-binding mutation.
+- capability availability and required-profile gating, including missing-operation mutation.
+- primitive architectural roles and runtime registration-role coverage, including missing/wrong-role mutations.
+- grammar/token handler coverage, including deliberately missing handler tests.
+- prelude source/help/doc coverage, including missing-help and missing-doc mutations.
+- library export/help/doc coverage, including missing and phantom entry mutations.
+- concrete substrate dependency confinement to the composition root, including injected-import mutation.
+- runtime-owned I/O/system state, including injected ambient-process-global mutation.
+- exact-number semantic boundary: finite binary64 may exist only inside the Number authority as an exact dyadic carrier; injected float paths outside that authority and rounded ordinary arithmetic inside it are rejected.
 
-Verifies that shipped library modules have complete, well-formed
-help and doc files covering all exports. Uses the same module
-registry (`DistributionModuleRoots`) that the runtime uses, so the
-tests discover exactly the modules users see.
+## Other structural checks
 
-## doc_examples_test.go
+The gate also checks documentation disposition, graphics confinement, opaque
+Canvas semantic values, shipped-module discovery, help signature agreement, and
+editor lexical/client coupling. These remain structural distribution checks;
+negative mutation coverage may be added when a concrete regression risk warrants
+promoting one to a critical assured contract.
 
-Runs every doc entry's example code as an Aiki program. Entries
-with `# expected` comments are checked against `inspect()` output.
-Entries marked `@unchecked` run the preamble only (verifying the
-module loads). Every entry must have one disposition or the other.
+## Behavioral/conformance separation
 
-## graphics_boundary_test.go
-
-Confirms ebiten is imported by exactly one file and that the
-language core packages are free of it.
+Execution-heavy self-host conformance and executable documentation examples live
+under `test/conformance` and run with `make test`. Exact-number execution behavior
+lives under `test/contract`. They support architectural claims but do not belong
+in the fast structural gate.

@@ -4,14 +4,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 
 	"aiki/engine/runtime/hal/substrate"
-	"aiki/engine/semantics/value"
 )
 
 func runCanvasChild(opts Options) {
-	// The same child records instead of rendering when asked to, so a program
-	// that draws can run without a display. See canvas_record.go.
+	// Headless recording remains inside the text-only aiki executable so smoke
+	// and conformance paths never initialize the graphics library.
 	if canvasRecordRequested() {
 		runCanvasRecordChild(opts)
 		return
@@ -22,27 +24,47 @@ func runCanvasChild(opts Options) {
 		os.Exit(2)
 	}
 
-	cvs := &value.Canvas{
-		Width:    opts.CanvasW,
-		Height:   opts.CanvasH,
-		BG:       substrate.DefaultBG,
-		FG:       substrate.DefaultFG,
-		PenSize:  2,
-		Commands: make(chan value.CanvasCmd, 256),
-		Done:     make(chan struct{}),
-		Ready:    make(chan struct{}),
+	helper, err := canvasRendererHelper()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
-
-	go canvasStdinLoop(os.Stdin, cvs)
-	go func() {
-		<-cvs.Ready
-		fmt.Fprintln(os.Stdout, "READY")
-	}()
-
-	substrate.RunEbiten(cvs)
+	cmd := exec.Command(helper,
+		fmt.Sprintf("-canvasw=%d", opts.CanvasW),
+		fmt.Sprintf("-canvash=%d", opts.CanvasH),
+	)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			os.Exit(ee.ExitCode())
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 }
 
-func canvasStdinLoop(r io.Reader, cvs *value.Canvas) {
+func canvasRendererHelper() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	name := "aiki-canvas"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := filepath.Join(filepath.Dir(exe), name)
+	if _, err := os.Stat(path); err != nil {
+		return "", fmt.Errorf("canvas: renderer helper not found beside executable: %s", path)
+	}
+	return path, nil
+}
+
+func canvasStdinLoop(r io.Reader, cvs *substrate.CanvasResource) {
 	dec := substrate.NewCanvasDecoder(r)
 	for {
 		cmd, err := dec.Read()
@@ -58,7 +80,7 @@ func canvasStdinLoop(r io.Reader, cvs *value.Canvas) {
 	}
 }
 
-func handleCanvasWire(cmd any, cvs *value.Canvas) {
+func handleCanvasWire(cmd any, cvs *substrate.CanvasResource) {
 	switch m := cmd.(type) {
 	case substrate.CanvasWireBatch:
 		for _, one := range m.Cmds {
@@ -74,7 +96,7 @@ func handleCanvasWire(cmd any, cvs *value.Canvas) {
 		return
 	case substrate.CanvasWireSetBG:
 		cvs.BG = m.RGBA
-		cvs.Commands <- value.CanvasCmd{Op: "clear"}
+		cvs.Commands <- substrate.CanvasCmd{Op: "clear"}
 		return
 	case substrate.CanvasWireSetFG:
 		cvs.FG = m.RGBA
@@ -95,7 +117,7 @@ func handleCanvasWire(cmd any, cvs *value.Canvas) {
 		for i, a := range m.Args {
 			args[i] = int(a)
 		}
-		cvs.Commands <- value.CanvasCmd{Op: m.Op, Args: args, Color: clr, PenSize: pen}
+		cvs.Commands <- substrate.CanvasCmd{Op: m.Op, Args: args, Color: clr, PenSize: pen}
 		return
 	default:
 		return

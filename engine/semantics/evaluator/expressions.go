@@ -2,7 +2,6 @@ package evaluator
 
 import (
 	"aiki/engine"
-	"math/big"
 
 	"aiki/engine/semantics/value"
 	"aiki/engine/syntax"
@@ -68,15 +67,11 @@ func (e *Evaluator) evalPipe(node *syntax.Node, env *value.Env) value.Value {
 }
 
 func (e *Evaluator) evalUnary(node *syntax.Node, env *value.Env) value.Value {
-	var prefixes []string
 	var operand value.Value
 
 	for _, child := range node.Children {
-		if child.Type == "TERMINAL" {
-			if child.Value == "not" || child.Value == "-" {
-				prefixes = append(prefixes, child.Value)
-				continue
-			}
+		if child.Type == "TERMINAL" && (child.Value == "not" || child.Value == "-") {
+			continue
 		}
 		operand = e.Eval(child, env)
 		if shouldHalt(operand) {
@@ -88,8 +83,14 @@ func (e *Evaluator) evalUnary(node *syntax.Node, env *value.Env) value.Value {
 		return value.EMPTY
 	}
 
-	for i := len(prefixes) - 1; i >= 0; i-- {
-		switch prefixes[i] {
+	// Prefix operators apply inside-out. Walk the immutable children backward
+	// instead of collecting a temporary prefix slice.
+	for i := len(node.Children) - 1; i >= 0; i-- {
+		child := node.Children[i]
+		if child.Type != "TERMINAL" {
+			continue
+		}
+		switch child.Value {
 		case "not":
 			if value.IsTruthy(operand) {
 				operand = value.FALSE
@@ -99,8 +100,7 @@ func (e *Evaluator) evalUnary(node *syntax.Node, env *value.Env) value.Value {
 		case "-":
 			if num, ok := operand.(*value.Number); ok {
 				e.semanticHit(engine.SemanticArithmetic, node, env)
-				neg := new(big.Rat).Neg(num.Val)
-				operand = &value.Number{Val: neg}
+				operand = num.Neg()
 			} else {
 				return e.makeFault(node, env, "cannot negate %s", operand.Type())
 			}
@@ -124,13 +124,14 @@ func (e *Evaluator) evalPostfix(node *syntax.Node, env *value.Env) value.Value {
 
 		switch child.Type {
 		case "call":
-			args := e.evalCallArgs(child, env)
-			for _, a := range args {
+			args := e.evalCallArgsFor(result, child, env, nil, false)
+			for _, a := range args.Values {
 				if shouldHalt(a) {
+					e.releaseEvaluatedArgs(args)
 					return a
 				}
 			}
-			result = e.applyFunction(result, args, child, env)
+			result = e.applyEvaluatedFunction(result, args, child, env)
 		case "index":
 			result = e.evalIndex(result, child, env)
 		case "access":
@@ -151,10 +152,8 @@ func (e *Evaluator) applyPipe(node *syntax.Node, arg value.Value, env *value.Env
 		return fn
 	}
 
-	args := []value.Value{arg}
-	args = append(args, e.collectCallArgs(node, env)...)
-
-	return e.applyFunction(fn, args, node, env)
+	args := e.evalCallArgsFor(fn, callNode(node), env, arg, true)
+	return e.applyEvaluatedFunction(fn, args, node, env)
 }
 
 func (e *Evaluator) evalInfix(node *syntax.Node, env *value.Env) value.Value {
@@ -172,6 +171,19 @@ func (e *Evaluator) evalInfix(node *syntax.Node, env *value.Env) value.Value {
 		}
 		if child.Type == "TERMINAL" && e.isBinaryOperator(child.Value) {
 			op = child.Value
+			continue
+		}
+
+		if result != nil && op != "" && isLazyLogicalOperator(op) {
+			var handled bool
+			result, handled = e.applyLazyLogicalOperator(op, result, child, node, env)
+			if !handled {
+				return e.makeFault(node, env, "unknown logical operator: %s", op)
+			}
+			if shouldHalt(result) {
+				return result
+			}
+			op = ""
 			continue
 		}
 
@@ -292,13 +304,4 @@ func (e *Evaluator) evalPostfixToFunction(node *syntax.Node, env *value.Env) val
 		return e.Eval(node, env)
 	}
 	return result
-}
-
-func (e *Evaluator) collectCallArgs(node *syntax.Node, env *value.Env) []value.Value {
-	for _, child := range node.Children {
-		if child.Type == "call" {
-			return e.evalCallArgs(child, env)
-		}
-	}
-	return nil
 }

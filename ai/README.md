@@ -35,7 +35,8 @@ understanding or deciding language behavior.
    it, and record it before extending the work.
 3. **Evidence before claims.** A cut is not `GATED` until its stated validation has
    actually run. Distinguish inspection, compilation, unit tests, integration
-   tests, race tests, smoke/gold checks, and environment-limited validation.
+   tests, race tests, smoke/gold checks, facade tests, supplied-binary tests, and
+   environment-limited validation.
 4. **Record discoveries as well as edits.** Invalid assumptions, design flaws,
    limitations, measurement artifacts, and unexpected behavior are engineering
    results and must survive the chat.
@@ -54,8 +55,17 @@ understanding or deciding language behavior.
    and make consumers use the derived view rather than reconstructing it.
    Consumer-specific meaning, representation, and policy remain local.
 10. **Keep the user informed during substantial work.** Report meaningful
-    checkpoints, discoveries, failures, and validation results. Never imply that
-    work continues after the turn has ended.
+    checkpoints, discoveries, failures, and validation results. While actively
+    working a cut, provide a progress update roughly every 30 seconds and stop to
+    check in roughly every 10 minutes, in addition to stopping at cut boundaries.
+    Never imply that work continues after the turn has ended.
+11. **Use overlays for code delivery.** Normal code delivery from the assistant is
+    an overlay containing only added or modified repository-relative files, not a
+    repackaged repository and never `.git`.
+12. **Treat the assistant environment as an evidence-producing environment.** It
+    need not reproduce the authoritative build environment exactly. Use the
+    strongest valid evidence available and state precisely what remains for the
+    user's gate.
 
 ## Project lifecycle
 
@@ -92,12 +102,15 @@ These artifacts have different jobs:
 - `docs/audit-findings.md` is the repository-wide ledger of credible engineering
   findings from audits and reviews. Findings receive stable IDs and a disposition
   such as `OPEN`, `PLANNED`, `RESOLVED`, `ACCEPTED`, or `DEFERRED`.
-- `proposals/` defines bounded intended work: what will change, why, constraints,
-  acceptance criteria, planned cuts, and which audit findings it addresses.
+- `proposals/` contains bounded design contracts organized by disposition.
+  `proposals/active/` is the only live-work surface; completed, superseded, and
+  parked proposals move out of the active set as part of project closeout.
 - `buglist.md` contains current unresolved defects. It is not a history of every
   observation, accepted limitation, or resolved audit finding.
-- `ai/sessions/` records execution: decisions, discoveries, departures from the
-  proposal, validation evidence, caveats, and restart state.
+- `docs/session-history.md` records durable execution history: decisions,
+  discoveries, departures from proposals, validation evidence, caveats, and
+  restart state. Keep it concise and cumulative rather than creating per-session
+  directories.
 
 A project may close audit findings without adding them to the buglist. A finding
 that remains a genuine unresolved defect should remain represented in the
@@ -126,43 +139,70 @@ change evidence only for an explicit, planned behavior or representation change.
 
 ## Working record
 
-The durable AI record lives in the repository:
+The durable AI record lives in two places:
 
 ```text
-ai/
-  README.md                    durable working method
-  sessions/
-    README.md                  pointer to current/latest session
-    YYYY-MM-DD[-project]/
-      README.md                live index and restart point
-      summary.md               curated conceptual narrative
-      01-<milestone>.md        durable milestone record
-      02-<milestone>.md
-      ...
+ai/README.md               durable working method
+docs/session-history.md    concise cumulative project/session history
 ```
 
-The exact dated-directory naming convention may include a project suffix when
-multiple substantial projects occur on the same date.
-
-### Session files
-
-- The dated `README.md` is the mutable project/session index. It states current
-  status, gated milestones, unresolved discoveries, and the exact next action.
-- `summary.md` preserves the conceptual story: the problem, how the reasoning
-  developed, important distinctions, surprises, and resulting architecture. It
-  is curated provenance, not a chat transcript.
-- Numbered milestone files are the durable engineering record. Once gated, edit
-  them only to correct factual errors or add clearly marked follow-up notes.
-
-Maintain the record as work proceeds, but normally **deliver the consolidated
-session material at project completion or at a genuine interruption/handoff**.
-Do not generate a separate `ai/` tarball after every routine cut merely because a
-cut completed.
+Do not create per-session directories. Record only durable decisions, findings,
+validation evidence, limitations, and exact restart state. Chat transcript and
+routine narration are cruft.
 
 For non-coding Aiki work — design discussion, paper review, proposal development,
-planning, or code review without edits — use the same record when the discussion
-produces durable decisions, findings, or next actions that are not already
-captured elsewhere.
+planning, or code review without edits — update the history only when the work
+produces a durable decision, finding, or next action not already captured elsewhere.
+
+## Baselines, binaries, and overlays
+
+Keep these artifacts distinct:
+
+- **Baseline** — a full repository snapshot supplied for inspection and work.
+- **Binary** — a current `aiki` executable supplied by the user for behavioral
+  tests when the assistant cannot build the repository locally.
+- **Overlay** — the normal assistant delivery artifact for code changes. It
+  contains only files intentionally added or modified during the cut, rooted at
+  repository-relative paths.
+
+Do not substitute one for another.
+
+### Overlay contract
+
+When delivering code changes, create a compressed tar archive that unpacks into
+a single directory. Entering that directory should expose repository-root paths
+directly, for example:
+
+```text
+aiki-cut12-overlay/
+    engine/
+    experiments/
+    lib/
+    docs/
+```
+
+Only paths actually added or modified belong in the overlay. Do not include the
+rest of the repository merely for convenience.
+
+Never include `.git/` in an overlay. Git state belongs to the user's working
+repository, not to the transfer artifact.
+
+A tar overlay does not cleanly represent file deletion. If the cut requires one
+or more files to be removed, state those deletions explicitly in the delivery
+message. Do not hide deletions in a manifest or assume the user will infer them.
+
+Before delivery, verify that:
+
+- all paths are repository-relative beneath the overlay directory;
+- the archive contains only intended added or modified files;
+- `.git/` is absent;
+- disposable build products, extraction debris, and temporary harnesses are absent
+  unless intentionally part of the repository change;
+- the archive extracts cleanly; and
+- a SHA-256 is calculated for the delivered archive.
+
+Normal coding delivery is an overlay, not a replacement full-source tarball,
+unless the user explicitly requests a full snapshot.
 
 ## Starting or resuming work
 
@@ -171,12 +211,13 @@ When substantial Aiki work begins:
 1. Read this working method.
 2. If a baseline/archive was supplied, inspect it rather than assuming the chat
    describes its current state.
-3. Read `ai/sessions/README.md`, then the current/latest session `README.md` and
-   latest relevant milestone.
+3. Read the latest relevant entries in `docs/session-history.md`.
 4. Read the controlling proposal and any audit-finding IDs it cites.
-5. Inspect Git status, branch, and relevant tree state before making changes.
-6. Continue from the recorded next action or create a new project session when
-   starting genuinely new work.
+5. Inspect Git status, branch, and relevant tree state when Git metadata is
+   available, but do not depend on Git metadata being part of delivered artifacts.
+6. Locate and use a user-supplied current `aiki` binary when one is available.
+7. Continue from the recorded next action and update session history as durable
+   state changes.
 
 Do not ask the user to repeat information that the repository record already
 contains.
@@ -221,6 +262,11 @@ git config --global merge.ff false
 Release tags are separate from project branches. Tags identify exact release
 commits; non-fast-forward merges preserve bounded development lines.
 
+The assistant may inspect Git metadata to understand branch, history, provenance,
+and working-tree state. It does not deliver `.git`, recreate repository history
+inside overlays, or treat an overlay as a branch. When Git operations remain for
+the user, state the exact commands separately from the overlay.
+
 ## Validation
 
 Use the strongest relevant evidence for the cut. The standard repository gate is
@@ -239,6 +285,46 @@ go test ./...                 Go tests
 race checks                   concurrent packages when relevant
 ```
 
+### Toolchain asymmetry
+
+The user's build environment is authoritative for the repository gate. At present,
+Aiki requires Go 1.24 or later, while the assistant environment may provide Go
+1.23. Do not repeatedly attempt to force a Go 1.24 build through an incompatible
+Go 1.23 toolchain.
+
+Instead:
+
+1. Use a current user-supplied `aiki` binary for Aiki-side tests whenever possible.
+2. Run Go tests or tools that are actually compatible with the available Go
+   version.
+3. Use focused disposable facades or harnesses when they faithfully exercise the
+   logic under test without pretending to reproduce the full repository build.
+4. Use static inspection where execution is not possible.
+5. State exactly which validation classes passed, failed, or were not run.
+6. Leave the authoritative `make validate` result to the user's Go 1.24+ build
+   environment when the assistant cannot run it.
+
+A typical environment-limited report may therefore read:
+
+```text
+supplied aiki binary: PASS
+focused facade: PASS
+compatible Go tests: PASS
+Go 1.24 source build: NOT RUN in assistant environment
+make validate: USER GATE
+```
+
+### Facade validation
+
+A facade is a disposable test harness used when the real package or repository
+cannot be built locally because of environment constraints. It is useful evidence
+only when it faithfully preserves the behavior or mechanics being tested.
+
+Facade results must be identified as facade results. They do not equal
+`make validate`, do not establish repository-wide correctness, and should not be
+included in the overlay unless the facade itself is an intentional repository
+artifact.
+
 When environment constraints prevent the authoritative gate, record exactly what
 was run and what remains unverified. A locally compatible harness is useful
 evidence but must not be described as the full gate.
@@ -246,6 +332,29 @@ evidence but must not be described as the full gate.
 For non-coding work, validation means that decisions and findings are internally
 consistent, rationale is recorded, open questions have dispositions, and the next
 action is explicit.
+
+## Cut delivery workflow
+
+For a normal coding cut:
+
+1. Receive or inspect the current baseline and any supplied current `aiki` binary.
+2. Read the controlling repository record and define one bounded cut.
+3. Make the smallest coherent change in the working tree.
+4. Run the strongest available local evidence: supplied-binary tests, compatible
+   Go tests, focused tests, facades when justified, and inspection.
+5. Update durable repository records when the cut produces a durable decision,
+   finding, validation result, or restart state.
+6. Build an overlay containing only added and modified repository-relative files.
+7. Verify the overlay contents and extraction.
+8. Calculate the overlay SHA-256.
+9. Deliver the overlay together with:
+   - its SHA-256;
+   - the validation actually performed;
+   - any validation that remains for the user; and
+   - an explicit list of files the user must remove, if the cut includes deletions.
+10. The user applies the overlay and runs the authoritative gate, normally
+    `make validate`.
+11. Only after the stated gate passes may the cut be called `GATED`.
 
 ## Handoff and delivery
 
@@ -255,16 +364,18 @@ Before a project/session ends or work is handed off:
 - update any referenced audit findings and unresolved bugs;
 - record gated and blocked cuts accurately;
 - distinguish intentional behavior changes from baseline-preserving work;
-- update the session `README.md` and `summary.md`;
+- update `docs/session-history.md` with durable decisions, evidence, and exact restart state;
 - ensure the working tree contains no unexplained generated files;
 - state the exact next Git or engineering action if the project is not complete.
 
-When delivering only the AI working record, package it rooted at `ai/` so it can
-merge directly into the repository:
+When delivering only the AI working method/evidence record, package it rooted at
+`ai/` so it can merge directly into the repository:
 
 ```bash
-tar czf ai-session.tgz ai/
+tar czf ai-record.tgz ai/
 ```
+
+Do not create a session archive or per-session directory as part of handoff.
 
 Do not overwrite durable working-method files unless they were intentionally
 changed as part of the project.
@@ -279,10 +390,42 @@ cmd/         command-line tools
 engine/      syntax, evaluator, runtime, runners
 lib/         Aiki standard-library modules
 docs/        user-facing and architectural documentation
-proposals/   bounded design contracts
+proposals/   bounded design contracts organized by disposition
 test/        behavioral, structural, invariant, fuzz, and property tests
 ai/          AI working provenance
 ```
 
 Current implementation state and priorities belong in the latest session/project
 record, not here. This file should change only when the **method** changes.
+
+## Post-tag history hygiene
+
+Release tags also bound repository-working-record hygiene. Between the most
+recent release tag and the next tag, disposable AI/session artifacts should not
+accumulate in Git history.
+
+Run:
+
+```text
+make historycheck
+```
+
+The check recognizes per-session material under `ai/sessions/` (except its
+retired README tombstone) and session-like artifacts anywhere under the
+proposal disposition tree.
+
+Its policy is deliberately conservative:
+
+1. **Currently tracked post-tag cruft is an error.** Remove it before the next
+   push/tag.
+2. **Historical-only cruft in unpublished post-tag commits is an error.** This is
+   the inexpensive point to excise it from private history before it becomes a
+   permanent release artifact.
+3. **Historical-only cruft already reachable from a remote ref is a warning.**
+   Do not automatically rebase/filter/force-push published history merely to
+   satisfy hygiene. Keep the current tree clean and make any rewrite an explicit
+   repository-history decision.
+
+The pre-push hook runs `make historycheck` before `make rigorous`. The source
+validation gate remains about source correctness; Git-history hygiene is kept as
+an explicit repository/push concern.

@@ -3,62 +3,44 @@ package value
 
 import (
 	"fmt"
-	"math/big"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Type identifies value kinds.
 type Type string
 
 const (
-	NumberType   Type = "number"
-	BooleanType  Type = "boolean"
-	RuneType     Type = "rune"
-	StringType   Type = "string"
-	BytesType    Type = "bytes"
-	SymbolType   Type = "symbol"
-	ListType     Type = "list"
-	FunctionType Type = "function"
-	FaultType    Type = "fault"
-	ReturnType   Type = "return"
-	FileType     Type = "file"
-	ChannelType  Type = "channel"
-	ModuleType   Type = "module"
-	CanvasType   Type = "canvas"
-	StoreType    Type = "store"
+	NumberType        Type = "number"
+	BooleanType       Type = "boolean"
+	RuneType          Type = "rune"
+	StringType        Type = "string"
+	BytesType         Type = "bytes"
+	OpaqueType        Type = "opaque"
+	SymbolType        Type = "symbol"
+	ListType          Type = "list"
+	FunctionType      Type = "function"
+	FaultType         Type = "fault"
+	ReturnType        Type = "return"
+	FileType          Type = "file"
+	FileLockType      Type = "file_lock"
+	ChannelType       Type = "channel"
+	ModuleType        Type = "module"
+	CanvasType        Type = "canvas"
+	StoreType         Type = "store"
+	ProcessType       Type = "process"
+	EndpointType      Type = "endpoint"
+	ListenerType      Type = "listener"
+	DatagramType      Type = "datagram"
+	TerminalStateType Type = "terminal_state"
 )
 
 // Value is the interface all Aiki values implement.
 type Value interface {
 	Type() Type
 	Inspect() string
-}
-
-// Number is exact rational arithmetic.
-type Number struct {
-	Val *big.Rat
-}
-
-func (n *Number) Type() Type { return NumberType }
-func (n *Number) Inspect() string {
-	if n.Val.IsInt() {
-		return n.Val.Num().String()
-	}
-	return n.Val.RatString()
-}
-
-func NewNumber(num, denom int64) *Number {
-	return &Number{Val: big.NewRat(num, denom)}
-}
-
-func NewNumberFromString(s string) (*Number, error) {
-	r := new(big.Rat)
-	if _, ok := r.SetString(s); !ok {
-		return nil, fmt.Errorf("invalid number: %s", s)
-	}
-	return &Number{Val: r}, nil
 }
 
 // Boolean
@@ -108,6 +90,115 @@ func (b *Bytes) Inspect() string {
 	return fmt.Sprintf("<bytes:%d [%v...]>", len(b.Val), b.Val[:20])
 }
 
+// Opaque is a provider-owned value whose representation and operations are not
+// part of Aiki's language semantics. Providers may distinguish private kinds,
+// but ordinary Aiki code sees only an opaque capability value.
+type Opaque struct {
+	Provider string
+	Kind     string
+	Bits     uint32
+}
+
+func (o *Opaque) Type() Type      { return OpaqueType }
+func (o *Opaque) Inspect() string { return "<opaque>" }
+
+// FixedStore is provider-backed mutable fixed-width storage. Unlike Store,
+// cells are not arbitrary Aiki values. Width is provider policy, not an Aiki
+// numeric type.
+type FixedStore struct {
+	mu       sync.RWMutex
+	Kind     string
+	Bytes    []uint8
+	Words    []uint16
+	Addrs    []uint32
+	Counters []uint64
+}
+
+func (s *FixedStore) Type() Type { return StoreType }
+func (s *FixedStore) Inspect() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return fmt.Sprintf("<store/ffi %d>", s.fixedLen())
+}
+func (s *FixedStore) fixedLen() int {
+	switch s.Kind {
+	case "byte":
+		return len(s.Bytes)
+	case "word":
+		return len(s.Words)
+	case "addr18":
+		return len(s.Addrs)
+	case "counter":
+		return len(s.Counters)
+	default:
+		return 0
+	}
+}
+func (s *FixedStore) FixedLen() int { s.mu.RLock(); defer s.mu.RUnlock(); return s.fixedLen() }
+func (s *FixedStore) FixedGet(i int) uint32 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	switch s.Kind {
+	case "byte":
+		return uint32(s.Bytes[i])
+	case "word":
+		return uint32(s.Words[i])
+	case "addr18":
+		return s.Addrs[i]
+	default:
+		return uint32(s.Counters[i])
+	}
+}
+func (s *FixedStore) FixedSet(i int, v uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch s.Kind {
+	case "byte":
+		s.Bytes[i] = uint8(v)
+	case "word":
+		s.Words[i] = uint16(v)
+	case "addr18":
+		s.Addrs[i] = v & 0x3ffff
+	default:
+		s.Counters[i] = uint64(v)
+	}
+}
+func (s *FixedStore) FixedSnapshot(count int) []uint32 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]uint32, count)
+	for i := 0; i < count; i++ {
+		switch s.Kind {
+		case "byte":
+			out[i] = uint32(s.Bytes[i])
+		case "word":
+			out[i] = uint32(s.Words[i])
+		case "addr18":
+			out[i] = s.Addrs[i]
+		default:
+			out[i] = uint32(s.Counters[i])
+		}
+	}
+	return out
+}
+
+func (s *FixedStore) CounterGet(i int) uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.Counters[i]
+}
+func (s *FixedStore) CounterSet(i int, v uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Counters[i] = v
+}
+func (s *FixedStore) CounterAdd(i int, delta uint64) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Counters[i] += delta
+	return s.Counters[i]
+}
+
 // Symbol
 type Symbol struct {
 	Val string
@@ -117,12 +208,120 @@ func (s *Symbol) Type() Type      { return SymbolType }
 func (s *Symbol) Inspect() string { return ":" + s.Val }
 
 // List
+//
+// Elements is the immutable logical-prefix view retained for compatibility
+// with existing runtime readers. Adaptive append ownership is private: only
+// List methods may extend frontier backing. Callers must not reslice Elements
+// beyond len(Elements) or mutate it in place.
 type List struct {
 	Elements []Value
 	Shape    string // empty for raw list, shape name for shaped list
+
+	backing *listBacking
+}
+
+type listBacking struct {
+	mu       sync.Mutex
+	elements []Value // len == allocated slot count
+	used     int     // published frontier
+}
+
+// ListAppendRealization describes one physical append realization. It is an
+// internal profiling fact, not an Aiki semantic kind.
+type ListAppendRealization struct {
+	Promoted       bool
+	Extended       bool
+	Grown          bool
+	Forked         bool
+	ElementsCopied int
+	SlotsAllocated int
 }
 
 func (l *List) Type() Type { return ListType }
+
+// Len returns the logical list length.
+func (l *List) Len() int { return len(l.Elements) }
+
+// At returns the logical element at i. Bounds behavior intentionally matches
+// ordinary Go indexing because evaluator/substrate callers already guard it.
+func (l *List) At(i int) Value { return l.Elements[i] }
+
+// LogicalElements returns the immutable logical-prefix view. The returned
+// slice is read-only by runtime invariant; it does not grant mutation authority.
+func (l *List) LogicalElements() []Value { return l.Elements }
+
+// Append returns a persistent successor list. Flat lists promote by copying
+// their logical prefix into runtime-owned frontier storage. A frontier list may
+// extend in place only when its logical length equals the published frontier;
+// appending from a historical prefix forks to a new backing.
+func (l *List) Append(v Value) (*List, ListAppendRealization) {
+	if l == nil {
+		return &List{Elements: []Value{v}}, ListAppendRealization{Promoted: true, SlotsAllocated: 1}
+	}
+	if l.backing == nil {
+		return promoteListAppend(l, v, false)
+	}
+
+	b := l.backing
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	logical := len(l.Elements)
+	if logical != b.used {
+		return promoteListAppend(l, v, true)
+	}
+
+	if b.used < len(b.elements) {
+		b.elements[b.used] = v
+		b.used++
+		return &List{Elements: b.elements[:b.used], Shape: l.Shape, backing: b}, ListAppendRealization{Extended: true}
+	}
+
+	newCap := listGrowthCapacity(b.used + 1)
+	if doubled := len(b.elements) * 2; doubled > newCap {
+		newCap = doubled
+	}
+	if newCap < 1 {
+		newCap = 1
+	}
+	newElems := make([]Value, newCap)
+	copy(newElems, b.elements[:b.used])
+	newElems[b.used] = v
+	copied := b.used
+	b.elements = newElems
+	b.used++
+	return &List{Elements: b.elements[:b.used], Shape: l.Shape, backing: b}, ListAppendRealization{
+		Extended:       true,
+		Grown:          true,
+		ElementsCopied: copied,
+		SlotsAllocated: newCap,
+	}
+}
+
+func promoteListAppend(l *List, v Value, fork bool) (*List, ListAppendRealization) {
+	logical := len(l.Elements)
+	capacity := listGrowthCapacity(logical + 1)
+	elements := make([]Value, capacity)
+	copy(elements, l.Elements)
+	elements[logical] = v
+	b := &listBacking{elements: elements, used: logical + 1}
+	r := ListAppendRealization{
+		Promoted:       !fork,
+		Forked:         fork,
+		ElementsCopied: logical,
+		SlotsAllocated: capacity,
+	}
+	return &List{Elements: elements[:logical+1], Shape: l.Shape, backing: b}, r
+}
+
+func listGrowthCapacity(need int) int {
+	capacity := 4
+	for capacity < need {
+		capacity *= 2
+	}
+	return capacity
+}
+
 func (l *List) Inspect() string {
 	var parts []string
 	if l.Shape != "" {
@@ -136,11 +335,63 @@ func (l *List) Inspect() string {
 
 // Function
 type Function struct {
-	Name   string
-	Params []string
-	Rest   string      // rest parameter name, empty if none
-	Body   interface{} // *syntax.Node, but we don't import syntax here
-	Env    interface{} // *Env, set at runtime
+	Name            string
+	Params          []string
+	Rest            string      // rest parameter name, empty if none
+	Body            interface{} // *syntax.Node, but we don't import syntax here
+	Env             interface{} // *Env, set at runtime
+	TailEnvReusable bool        // body cannot create a closure capturing its call env
+
+	// Profile source identity is captured when the function literal is created.
+	// The packed binding is observation-only cache state: high 32 bits are a
+	// node-registry token and low 32 bits are the NodeID in that identity space.
+	ProfileFile     string
+	ProfileLine     int
+	ProfileCol      int
+	profileBinding  atomic.Uint64
+	profileInstance atomic.Uint64
+}
+
+var nextFunctionProfileInstance atomic.Uint64
+
+// ProfileNodeBinding returns a cached profiling NodeID for one identity space.
+func (f *Function) ProfileNodeBinding(registryToken uint32) (uint32, bool) {
+	if f == nil || registryToken == 0 {
+		return 0, false
+	}
+	packed := f.profileBinding.Load()
+	if uint32(packed>>32) != registryToken {
+		return 0, false
+	}
+	id := uint32(packed)
+	return id, id != 0
+}
+
+// SetProfileNodeBinding installs the current identity-space binding. Competing
+// profiling identity spaces may overwrite this cache, but callers always check
+// the registry token before using the ID, so this can affect cache hit rate but
+// not accounting correctness.
+func (f *Function) SetProfileNodeBinding(registryToken, nodeID uint32) {
+	if f == nil || registryToken == 0 || nodeID == 0 {
+		return
+	}
+	f.profileBinding.Store((uint64(registryToken) << 32) | uint64(nodeID))
+}
+
+// ProfileInstanceID supplies identity only for synthetic/manual functions that
+// have no source location. Source-defined functions are identified by source.
+func (f *Function) ProfileInstanceID() uint64 {
+	if f == nil {
+		return 0
+	}
+	if id := f.profileInstance.Load(); id != 0 {
+		return id
+	}
+	id := nextFunctionProfileInstance.Add(1)
+	if f.profileInstance.CompareAndSwap(0, id) {
+		return id
+	}
+	return f.profileInstance.Load()
 }
 
 func (f *Function) Type() Type { return FunctionType }
@@ -215,6 +466,16 @@ func (s *Store) StoreSet(i int, v Value) {
 	s.Cells[i] = v
 }
 
+// StoreSnapshot returns an immutable copy of the first count cells.
+// The caller must validate count against StoreLen before calling.
+func (s *Store) StoreSnapshot(count int) []Value {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Value, count)
+	copy(out, s.Cells[:count])
+	return out
+}
+
 // Channel for concurrency.
 type Channel struct {
 	C        chan Value
@@ -267,6 +528,16 @@ func (e *ExitSignal) Type() Type      { return "exit" }
 func (e *ExitSignal) Inspect() string { return "" }
 
 var EXIT = &ExitSignal{}
+
+// ProgramExitSignal requests immediate termination of the current Aiki program
+// with a portable process exit status. It is evaluator control flow, not an
+// ordinary Aiki value.
+type ProgramExitSignal struct {
+	Code int
+}
+
+func (e *ProgramExitSignal) Type() Type      { return "program_exit" }
+func (e *ProgramExitSignal) Inspect() string { return fmt.Sprintf("<exit:%d>", e.Code) }
 
 // ResetSignal signals REPL to reset environment.
 type ResetSignal struct{}
@@ -405,7 +676,7 @@ func DeepEqual(a, b Value) bool {
 	switch av := a.(type) {
 	case *Number:
 		bv := b.(*Number)
-		return av.Val.Cmp(bv.Val) == 0
+		return av.Equal(bv)
 	case *String:
 		bv := b.(*String)
 		return av.Val == bv.Val

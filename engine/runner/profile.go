@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"aiki/engine"
+	"aiki/engine/observe"
 	"aiki/engine/runtime/hal/substrate"
 	"aiki/engine/runtime/libpath"
 	"aiki/engine/semantics/evaluator"
@@ -19,11 +20,13 @@ import (
 
 // ProfileOptions controls one correlated semantic/substrate measurement.
 type ProfileOptions struct {
-	Attributed    bool
-	CPUProfile    string
-	AllocsProfile string
-	TraceFile     string
-	ProfileLabels bool
+	Attributed       bool
+	CPUProfile       string
+	AllocsProfile    string
+	TraceFile        string
+	ProfileLabels    bool
+	Depth            int // 0 = flat; >0 = capture direct edges for graph analysis
+	AllocationTarget string
 }
 
 // SubstrateStats describes host work observed during the same evaluation
@@ -55,12 +58,14 @@ func RunProfileDetailed(filename string, opts ProfileOptions) (ProfileRun, error
 	if err != nil {
 		return out, fmt.Errorf("loading grammar: %w", err)
 	}
-	if err := initModuleRegistry(g); err != nil {
+	rt := substrate.NewGoRuntime()
+	defer rt.CloseAllResources()
+	if err := initModuleRegistry(g, rt); err != nil {
 		return out, fmt.Errorf("initializing registry: %w", err)
 	}
 
-	rt := substrate.NewGoRuntime()
 	preludeEnv := value.NewEnvWithScope(value.ScopePrelude)
+	preludeEnv.SetAuthority(rt.AuthorityForSource("engine/runtime/prelude/prelude.ai"))
 	if err := loadPrelude(g, rt, preludeEnv); err != nil {
 		return out, fmt.Errorf("loading prelude: %w", err)
 	}
@@ -69,6 +74,7 @@ func RunProfileDetailed(filename string, opts ProfileOptions) (ProfileRun, error
 		userScope = value.ScopePrelude
 	}
 	userEnv := value.NewEnclosedEnvWithScope(preludeEnv, userScope)
+	userEnv.SetAuthority(rt.AuthorityForSource(filename))
 	userEnv.SetFile(filename)
 	userEnv.SetSource(string(source))
 
@@ -83,13 +89,23 @@ func RunProfileDetailed(filename string, opts ProfileOptions) (ProfileRun, error
 		return out, fmt.Errorf("parser: %w", err)
 	}
 
-	var counters *evaluator.Counters
-	if opts.Attributed {
-		counters = evaluator.NewAttributedCounters()
-	} else {
-		counters = evaluator.NewCounters()
+	probe := evaluator.NewProfileProbe(opts.Attributed)
+	if opts.Depth > 0 {
+		probe = evaluator.NewProfileProbeWithDepth(opts.Attributed, observe.DepthEdges)
 	}
-	userEnv.SetSemanticProbe(counters)
+	if opts.AllocationTarget != "" {
+		if opts.Depth <= 0 {
+			return out, fmt.Errorf("allocation attribution requires profile depth 1 or greater")
+		}
+		if !probe.EnableAllocationAttribution(opts.AllocationTarget) {
+			return out, fmt.Errorf("allocation target %q is not a registered primitive", opts.AllocationTarget)
+		}
+	}
+	userEnv.SetSemanticProbe(probe)
+	// userEnv is constructed before the measurement probe exists. Register that
+	// one already-live enclosed environment so the physical-enclosed
+	// denominator reconciles with binding thresholds observed during execution.
+	probe.RecordEnvPhysical(engine.EnvKindEnclosed)
 
 	ev := evaluator.New(rt, nil)
 	ev.SetGrammar(g)
@@ -122,7 +138,7 @@ func RunProfileDetailed(filename string, opts ProfileOptions) (ProfileRun, error
 	out.Substrate.Elapsed = time.Since(started)
 	runtime.ReadMemStats(&after)
 
-	out.Semantic = counters.Measurement()
+	out.Semantic = probe.Measurement()
 	if err := writeRuntimeProfile("allocs", opts.AllocsProfile); err != nil {
 		return out, err
 	}
@@ -130,8 +146,8 @@ func RunProfileDetailed(filename string, opts ProfileOptions) (ProfileRun, error
 	out.Substrate.Mallocs = after.Mallocs - before.Mallocs
 	out.Substrate.GCs = after.NumGC - before.NumGC
 
-	if fault, ok := result.(*value.Fault); ok {
-		return out, fmt.Errorf("%s", fault.Inspect())
+	if err := executionResultError(result); err != nil {
+		return out, err
 	}
 	return out, nil
 }

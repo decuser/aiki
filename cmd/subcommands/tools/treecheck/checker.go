@@ -208,6 +208,10 @@ func (c *Checker) seedBuiltins() {
 			c.mark(p, "smoke-test specimen")
 		case strings.HasPrefix(p, "test/structure/engine/") && strings.HasSuffix(p, "_engine.ai"):
 			c.mark(p, "engine structural specimen")
+		case strings.HasPrefix(p, "test/nativeffi/") && strings.HasSuffix(p, "_contract.ai"):
+			c.mark(p, "native/FFI semantic conformance specimen")
+		case strings.HasPrefix(p, "docs/releases/") && strings.HasSuffix(p, ".md"):
+			c.mark(p, "release note")
 		case strings.HasPrefix(p, "extra/samples/") && strings.HasSuffix(p, ".ai"):
 			c.mark(p, "sample program discovered by runsamples")
 		case strings.HasPrefix(p, "extra/profiling/") && matchedProfileDriver(p):
@@ -218,9 +222,39 @@ func (c *Checker) seedBuiltins() {
 			c.mark(p, "authoritative grammar artifact")
 		case p == "engine/runtime/prelude/prelude.ai" || p == "engine/runtime/prelude/prelude.help" || p == "engine/runtime/prelude/prelude.doc":
 			c.mark(p, "prelude artifact")
+		case strings.HasPrefix(p, "selfhost/") && strings.HasSuffix(p, ".ai"):
+			c.mark(p, "self-host implementation source")
+		case p == "extra/editors/xed/aiki.lang":
+			c.mark(p, "Xed GtkSourceView language definition")
+		case p == "extra/editors/xed/aiki_lsp.plugin":
+			c.mark(p, "Xed Aiki LSP plugin descriptor")
+		case strings.HasPrefix(p, "extra/editors/xed/aiki_lsp/") && strings.HasSuffix(p, ".py"):
+			c.mark(p, "Xed Aiki LSP plugin source")
+		case p == "extra/editors/vscode/package.json":
+			c.mark(p, "VS Code Aiki extension manifest")
+		case p == "extra/editors/vscode/extension.js":
+			c.mark(p, "VS Code Aiki LSP client source")
+		case p == "extra/editors/vscode/language-configuration.json":
+			c.mark(p, "VS Code Aiki editor configuration")
+		case p == "extra/editors/vscode/syntaxes/aiki.tmLanguage.json":
+			c.mark(p, "VS Code Aiki lexical grammar")
+		case p == "experiments/README.md":
+			c.mark(p, "experiments collection guide")
+		case matchedExperimentArtifact(p):
+			c.mark(p, "distributed experiment artifact")
 		}
 	}
 }
+
+func matchedExperimentArtifact(p string) bool {
+	parts := strings.Split(filepath.ToSlash(p), "/")
+	if len(parts) < 3 || parts[0] != "experiments" {
+		return false
+	}
+	return experimentDirectoryRE.MatchString(parts[1])
+}
+
+var experimentDirectoryRE = regexp.MustCompile(`^[0-9]{3}-[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 func matchedProfileDriver(p string) bool {
 	base := filepath.Base(p)
@@ -256,6 +290,31 @@ func (c *Checker) checkStructuralPairs() {
 				}
 			}
 		}
+		if strings.HasPrefix(p, "test/conformance/syntax/") && strings.HasSuffix(p, ".input") {
+			projection := strings.TrimSuffix(p, ".input") + ".tokens"
+			c.mark(p, "syntax conformance input")
+			if c.files[projection] {
+				c.mark(projection, "syntax conformance token projection")
+			}
+		}
+		if p == "selfhost/token_authority.ai" && c.files["selfhost/token_authority.gold"] {
+			c.mark("selfhost/token_authority.gold", "self-host authority projection")
+		}
+		if p == "extra/editors/xed/aiki_lsp.plugin" && c.files["extra/editors/xed/aiki_lsp/__init__.py"] {
+			c.mark("extra/editors/xed/aiki_lsp.plugin", "Xed plugin descriptor paired with module")
+			c.mark("extra/editors/xed/aiki_lsp/__init__.py", "Xed plugin module paired with descriptor")
+		}
+		if p == "extra/editors/vscode/package.json" {
+			for _, q := range []string{
+				"extra/editors/vscode/extension.js",
+				"extra/editors/vscode/language-configuration.json",
+				"extra/editors/vscode/syntaxes/aiki.tmLanguage.json",
+			} {
+				if c.files[q] {
+					c.mark(q, "VS Code extension companion")
+				}
+			}
+		}
 	}
 }
 
@@ -266,9 +325,56 @@ func isNamedPackageSource(path string) bool {
 	return strings.HasPrefix(path, "lib/") || strings.HasPrefix(path, "vendor/")
 }
 
+func hasProposalFiles(files map[string]bool) bool {
+	for p := range files {
+		if strings.HasPrefix(p, "proposals/") {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Checker) structuralErrors() []Finding {
 	var out []Finding
 	packages := make(map[string][]string)
+
+	proposalDispositions := map[string]bool{
+		"active":     true,
+		"completed":  true,
+		"superseded": true,
+		"parked":     true,
+	}
+	for p := range c.files {
+		if p == "proposals/README.md" || !strings.HasPrefix(p, "proposals/") {
+			continue
+		}
+		parts := strings.Split(filepath.ToSlash(p), "/")
+		if len(parts) < 3 {
+			out = append(out, Finding{Path: p, Reason: "proposal must live under a disposition directory"})
+			continue
+		}
+		if !proposalDispositions[parts[1]] {
+			out = append(out, Finding{Path: p, Reason: "unknown proposal disposition " + parts[1]})
+		}
+	}
+	if hasProposalFiles(c.files) && !c.files["proposals/README.md"] {
+		out = append(out, Finding{Path: "proposals", Reason: "proposal disposition tree missing README.md"})
+	}
+	experimentDirs := make(map[string]bool)
+	for p := range c.files {
+		parts := strings.Split(filepath.ToSlash(p), "/")
+		if len(parts) >= 3 && parts[0] == "experiments" && experimentDirectoryRE.MatchString(parts[1]) {
+			experimentDirs["experiments/"+parts[1]] = true
+		}
+	}
+	for dir := range experimentDirs {
+		for _, companion := range []string{"README.md", "experiment/PROCEDURE.md", "experiment/run.sh"} {
+			path := dir + "/" + companion
+			if !c.files[path] {
+				out = append(out, Finding{Path: dir, Reason: "experiment missing " + companion})
+			}
+		}
+	}
 
 	for p := range c.files {
 		if strings.HasPrefix(p, "lib/") && strings.HasSuffix(p, ".ai") && !strings.HasSuffix(p, "_test.ai") {
@@ -311,6 +417,43 @@ func (c *Checker) structuralErrors() []Finding {
 				if !c.files[gold] {
 					out = append(out, Finding{Path: p, Reason: "engine specimen missing " + stage + " gold"})
 				}
+			}
+		}
+		if strings.HasPrefix(p, "test/conformance/syntax/") && strings.HasSuffix(p, ".input") {
+			projection := strings.TrimSuffix(p, ".input") + ".tokens"
+			if !c.files[projection] {
+				out = append(out, Finding{Path: p, Reason: "syntax conformance input missing .tokens projection"})
+			}
+		}
+		if strings.HasPrefix(p, "test/conformance/syntax/") && strings.HasSuffix(p, ".tokens") {
+			input := strings.TrimSuffix(p, ".tokens") + ".input"
+			if !c.files[input] {
+				out = append(out, Finding{Path: p, Reason: "syntax conformance projection has no .input specimen"})
+			}
+		}
+		if p == "selfhost/token_authority.gold" && !c.files["selfhost/token_authority.ai"] {
+			out = append(out, Finding{Path: p, Reason: "self-host authority projection has no .ai owner"})
+		}
+		if p == "extra/editors/xed/aiki_lsp.plugin" && !c.files["extra/editors/xed/aiki_lsp/__init__.py"] {
+			out = append(out, Finding{Path: p, Reason: "Xed plugin descriptor has no Python module"})
+		}
+		if p == "extra/editors/xed/aiki_lsp/__init__.py" && !c.files["extra/editors/xed/aiki_lsp.plugin"] {
+			out = append(out, Finding{Path: p, Reason: "Xed plugin module has no descriptor"})
+		}
+		if p == "extra/editors/vscode/package.json" {
+			for _, q := range []string{
+				"extra/editors/vscode/extension.js",
+				"extra/editors/vscode/language-configuration.json",
+				"extra/editors/vscode/syntaxes/aiki.tmLanguage.json",
+			} {
+				if !c.files[q] {
+					out = append(out, Finding{Path: p, Reason: "VS Code extension missing " + strings.TrimPrefix(q, "extra/editors/vscode/")})
+				}
+			}
+		}
+		if strings.HasPrefix(p, "extra/editors/vscode/") && p != "extra/editors/vscode/README.md" && p != "extra/editors/vscode/package.json" {
+			if !c.files["extra/editors/vscode/package.json"] {
+				out = append(out, Finding{Path: p, Reason: "VS Code extension companion has no package.json owner"})
 			}
 		}
 		if isNamedPackageSource(p) {

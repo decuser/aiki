@@ -1,4 +1,4 @@
-# file - file I/O operations
+# file - Aiki file semantics over the host filesystem capability
 
 @func open
 @template "open(path, mode)"
@@ -48,3 +48,87 @@
 @template "write_at(file, offset, bytes)"
 @help "Writes bytes at offset without changing the sequential file position."
 
+
+@func stat
+@template "stat(path)"
+@help "Returns [@stat, size, modified_ms, is_dir], or [@error, :io, msg]."
+
+@func rename
+@template "rename(old_path, new_path)"
+@help "Renames a filesystem object. Returns true or [@error, :io, msg]."
+
+@func mkdir
+@template "mkdir(path)"
+@help "Creates one directory. Returns true or [@error, :io, msg]."
+
+@func mkdir_all
+@template "mkdir_all(path)"
+@help "Creates a directory and missing parents. Returns true or [@error, :io, msg]."
+
+@func remove_all
+@template "remove_all(path)"
+@help "Recursively removes path. Returns true or [@error, :io, msg]."
+
+@func temp
+@template "temp()"
+@help "Creates an empty temporary file and returns its path, or [@error, :io, msg]."
+
+@func temp_dir
+@template "temp_dir()"
+@help "Creates a temporary directory and returns its path, or [@error, :io, msg]."
+
+@func copy
+@template "copy(src, dst)"
+@help "Copies file contents from src to dst. Returns true or [@error, :io, msg]."
+
+@func size
+@template "size(path)"
+@help "Returns file size in bytes, or [@error, :io, msg]."
+
+@func walk
+@template "walk(path)"
+@help "Returns path and its descendants without following directory symlinks."
+
+@func symlink
+@template "symlink(target, link_path)"
+@help "Creates a symbolic link when the host provides :symlink."
+
+@func read_link
+@template "read_link(path)"
+@help "Returns a symbolic link target when the host provides :symlink."
+
+@func permissions
+@template "permissions(path)"
+@help "Returns host permission bits using Aiki's portable permission contract."
+
+@func chmod
+@template "chmod(path, mode)"
+@help "Requests permission bits 0..0777 when the host provides :permissions."
+
+@func read_all
+@template "read_all(path)"
+@help "Reads an entire file as text and closes it."
+
+@func write_all
+@template "write_all(path, text)"
+@help "Creates or replaces a file with text and closes it."
+
+@func read_all_bytes
+@template "read_all_bytes(path)"
+@help "Reads an entire file as bytes and closes it."
+
+@func write_all_bytes
+@template "write_all_bytes(path, bytes)"
+@help "Creates or replaces a file with bytes and closes it."
+
+@func lock
+@template "lock(path)"
+@help "Acquire an exclusive interprocess file lock, waiting until available."
+
+@func try_lock
+@template "try_lock(path)"
+@help "Try an exclusive interprocess file lock without waiting; return a lock token or false."
+
+@func unlock
+@template "unlock(lock_value)"
+@help "Release an exclusive interprocess file lock."

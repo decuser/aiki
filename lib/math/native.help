@@ -1,4 +1,16 @@
-# math/native - pure Aiki math functions using Taylor series
+# math/native - Aiki exact/explicit-work math semantics
+
+@func floor
+@template "floor(x)"
+@help "Returns the largest integer less than or equal to x."
+
+@func ceil
+@template "ceil(x)"
+@help "Returns the smallest integer greater than or equal to x."
+
+@func modulo
+@template "modulo(a, b)"
+@help "Returns the Euclidean remainder of a divided by b."
 
 @func sin
 @template "sin(x, terms)"

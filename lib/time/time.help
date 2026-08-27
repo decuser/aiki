@@ -1,4 +1,8 @@
-# time - time-related functions
+# time - Aiki time semantics over host clock capability
+
+@func now
+@template "now()"
+@help "Returns the current time as integer milliseconds since the Unix epoch."
 
 @func sleep
 @template "sleep(ms)"

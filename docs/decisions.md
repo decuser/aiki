@@ -13,17 +13,19 @@ references these by number.
 **Question:** Should Aiki numbers carry a provenance marker indicating
 that a floating-point computation was involved in producing them?
 
-**Decision:** No. Values returned through floating-point FFI are
-converted to Aiki numbers at the boundary by representing the returned
-float64 exactly as a rational. Approximation inherent in the foreign
-computation is not tracked after conversion; thereafter the resulting
-value participates in exact rational arithmetic normally.
+**Decision:** No. Values returned through floating-point FFI cross into the
+single Aiki `number` boundary as the exact finite dyadic rational denoted by the
+returned binary64 bit pattern. The runtime may retain that bit pattern as a
+compact hidden carrier instead of immediately expanding it to `big.Rat`.
+Approximation inherent in the foreign computation is not tracked after the
+boundary; thereafter ordinary Aiki arithmetic remains exact and may not silently
+round merely because the value has a binary64 carrier.
 
 **Rationale:** The meaningful event is the FFI boundary. `math/ffi`
 performs computation using host floating-point arithmetic. Once that
-result crosses into Aiki, Aiki receives a value and represents it
-exactly as a rational. From that point forward, ordinary Aiki
-arithmetic remains exact.
+result crosses into Aiki, Aiki receives one exact dyadic rational value. The
+physical carrier is not language semantics. From that point forward, ordinary
+Aiki arithmetic remains exact.
 
 Tracking provenance after the boundary would introduce a second,
 shadow numeric semantics — forcing answers to whether provenance
@@ -43,8 +45,8 @@ The module boundary already communicates the distinction cleanly:
 Provenance is expressed by which operation was called, not by a tag
 carried indefinitely by the resulting number.
 
-**Disposition:** Accepted boundary semantics. Closed. No numeric-model
-change.
+**Disposition:** Accepted boundary semantics. Closed. Adaptive Number may vary
+the hidden carrier, but there is no user-visible numeric-model change.
 
 ---
 
@@ -154,3 +156,110 @@ facts.
 structural facts once; consume everywhere.** Apply this rule where concrete
 duplicated derivation exists; do not treat it as a mandate for a repository-wide
 abstraction campaign.
+
+## D4. `and` and `or` are lazy logical control operators
+
+**Date:** 2026-08-16
+
+**Question:** Should `and` and `or` evaluate both operands like ordinary binary
+value operators, or should they short-circuit?
+
+**Decision:** `and` and `or` are lazy logical control operators. They keep their
+existing infix surface syntax, but they are evaluated by the evaluator before
+ordinary eager binary dispatch. `and` evaluates its left operand first and skips
+the right operand when the left value is falsey. `or` evaluates its left operand
+first and skips the right operand when the left value is truthy. Function calls
+remain eager. Arithmetic and comparison operators remain eager. `not` remains a
+unary logical operator over one evaluated operand.
+
+**Rationale:** Aiki's function-call syntax should not lie: `f(a, b)` evaluates
+its arguments before calling `f`. Short-circuiting therefore should not be
+introduced as `and(a, b)` or `or(a, b)`. But the existing grammar already treats
+`and` and `or` as keyword/operator surface forms rather than function calls.
+They can therefore honestly belong with evaluation-control constructs such as
+`if`, `while`, and `match`.
+
+This preserves left-to-right evaluation while recognizing that logical guards
+express conditional dependency between tests. The right operand is not skipped as
+an optimization; it is skipped because the logical result is already determined.
+This also removes a repeated practical trap in range and bounds checks, where the
+right side is only meaningful if the left guard succeeds.
+
+**Disposition:** Accepted semantic correction. Implemented as lazy evaluator
+handling for `and` and `or`; no syntax change.
+
+## D5. Natural scalar ordering is shared across comparison and sorting
+
+**Date:** 2026-08-17
+
+**Question:** Should `list.sort(xs)` invent its own notion of natural ordering,
+remain limited to numeric `<`, or should Aiki define one scalar ordering relation
+shared by comparison operators and sorting?
+
+**Decision:** Aiki defines natural ordering for values of the same scalar type:
+
+- numbers compare by exact numeric value;
+- strings compare lexicographically by rune sequence;
+- runes compare by Unicode code point;
+- symbols compare lexicographically by symbol name.
+
+`<`, `>`, `<=`, and `>=` use this relation. `list.sort(xs)` uses the same relation.
+Mixed-type values, booleans, lists, shaped lists, functions, and other composites
+remain unordered and produce the ordinary comparison fault. `list.sort(xs, fn)`
+supplies an explicit ordering relation when the natural scalar relation is not
+applicable.
+
+**Rationale:** A default sort that knows more ordering rules than the comparison
+operators would give Aiki two meanings of "comes before." Keeping sorting numeric
+only would make ordinary systems work such as filename ordering unnecessarily
+ceremonial. The selected scalar domains have straightforward intrinsic orderings;
+composites do not need an invented total order merely to make them sortable.
+
+Natural ordering is centralized below the evaluator so comparison operators and
+future optimized sorting implementations consume one semantic contract. The
+current list implementation remains a stable, non-mutating pure-Aiki merge sort
+behind a private implementation seam. A future provider-backed sibling may
+accelerate that contract if profiling justifies it, but the portable native path
+remains the semantic authority and bare default.
+
+**Disposition:** Accepted semantic refinement. No syntax change and no HAL change.
+
+## D6. Semantic properties are authoritative; physical representation is negotiable
+
+**Date:** 2026-08-21
+
+**Question:** When a semantically strong Aiki value representation becomes a
+measured runtime cost, should the language weaken the semantic property, keep one
+canonical physical representation regardless of cost, or allow hidden adaptive
+representations beneath the semantic boundary?
+
+**Decision:** Preserve the programmer-visible semantic property and allow hidden
+physical representations to vary when they are observationally equivalent and
+earn their complexity under evidence gates.
+
+The demonstrated instances are:
+
+- **Number:** exactness is authoritative. **The number is exact. The
+  representation is negotiable.** Small integer, compact rational, exact finite
+  binary carrier, and arbitrary-precision escape are hidden realizations of one
+  exact Aiki `number`.
+- **List:** immutability is authoritative, with persistent sequence semantics.
+  **The list is immutable. The representation is negotiable.** Flat storage,
+  synchronized frontier storage, and historical fork are hidden realizations of
+  one immutable Aiki `list`.
+
+This is not a general license to add adaptive representations. A candidate must
+first be motivated by measured cost, preserve all observable semantics, and
+survive representative workload/regression evidence. A weak representation is
+removed rather than rescued by unrelated complexity.
+
+**Rationale:** The Number and List projects independently showed that strong
+semantics need not be traded away for performance. Number retained exactness
+while representation adapted to arithmetic demands. List retained immutability
+and branch persistence while incremental construction moved from quadratic
+copied-slot volume to amortized frontier growth. In both cases the optimization
+belongs beneath the semantic boundary.
+
+**Disposition:** Accepted architectural rule: **semantic properties are
+authoritative; physical representation is negotiable.** Apply only where a
+specific semantic property and measured realization problem are both explicit.

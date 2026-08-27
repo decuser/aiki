@@ -19,7 +19,7 @@ func halAfter(args []value.Value, ctx *hal.EvalContext) value.Value {
 	if !ok {
 		return value.NewFault("after: expected number (milliseconds)")
 	}
-	ms, _ := n.Val.Float64()
+	ms, _ := n.Float64()
 	if math.IsInf(ms, 0) || math.IsNaN(ms) {
 		return value.NewFault("after: milliseconds out of range")
 	}
@@ -39,4 +39,12 @@ func halAfter(args []value.Value, ctx *hal.EvalContext) value.Value {
 		ch.C <- value.TRUE
 	})
 	return ch
+}
+
+// halTimeNow returns Unix time in integer milliseconds.
+func halTimeNow(args []value.Value, ctx *hal.EvalContext) value.Value {
+	if len(args) != 0 {
+		return value.NewFault("_time_now: want 0 arguments, got %d", len(args))
+	}
+	return value.NewNumber(time.Now().UnixMilli(), 1)
 }

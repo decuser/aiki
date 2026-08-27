@@ -15,7 +15,6 @@ import (
 
 	"aiki/engine"
 	"aiki/engine/runtime/hal/substrate"
-	"aiki/engine/runtime/help"
 	"aiki/engine/runtime/prelude"
 	"aiki/engine/semantics/evaluator"
 	"aiki/engine/semantics/value"
@@ -74,12 +73,6 @@ func Run(args []string) int {
 
 	g, err := loadGrammar(grammarPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "enginesmoke:", err)
-		return 1
-	}
-
-	// Preload help registry (required for evaluator and some loaders).
-	if err := initHelpRegistry(); err != nil {
 		fmt.Fprintln(os.Stderr, "enginesmoke:", err)
 		return 1
 	}
@@ -311,21 +304,12 @@ func loadGrammar(overridePath string) (*grammar.Grammar, error) {
 	return grammar.Load(overridePath, string(data), "grammar.help", syntax.HelpSource)
 }
 
-func initHelpRegistry() error {
-	registry := help.NewRegistry()
-
-	funcs, err := help.ParseHelpFile("prelude.help", prelude.HelpSource)
+func initHelpRegistry(g *grammar.Grammar, rt *substrate.GoRuntime) error {
+	catalog, err := prelude.LoadCatalog(g)
 	if err != nil {
 		return err
 	}
-
-	docs, err := help.ParseDocFile("prelude.doc", prelude.DocSource)
-	if err != nil {
-		return err
-	}
-
-	registry.Merge(funcs, docs)
-	substrate.HelpRegistry = registry
+	rt.SetHelpRegistry(catalog.Registry)
 	return nil
 }
 
@@ -373,13 +357,15 @@ func dumpParse(g *grammar.Grammar, file, source string) ([]byte, error) {
 func dumpEval(g *grammar.Grammar, file, source string) ([]byte, error) {
 	// Redirect runtime stdout for deterministic capture.
 	var out bytes.Buffer
-	oldStdout := substrate.Stdout
-	substrate.Stdout = &out
-	defer func() { substrate.Stdout = oldStdout }()
 
 	// Load prelude into a fresh environment.
 	rt := substrate.NewGoRuntime()
+	rt.SetIO(nil, &out)
+	if err := initHelpRegistry(g, rt); err != nil {
+		return nil, err
+	}
 	preludeEnv := value.NewEnvWithScope(value.ScopePrelude)
+	preludeEnv.SetAuthority(rt.AuthorityForSource("engine/runtime/prelude/prelude.ai"))
 	if err := loadPrelude(g, rt, preludeEnv); err != nil {
 		return nil, err
 	}

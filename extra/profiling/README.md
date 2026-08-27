@@ -1,39 +1,103 @@
-# Profiling sweep
+# Profiling workloads
 
-These drivers exercise Aiki mechanisms using Aiki's own language and library
-surface. They are intended to be rerun before and after implementation changes.
-They are not cross-language benchmark claims.
+Small, durable workloads intended for `aiki profile --counts`.
 
-Run from the repository root:
+These are not ordinary language examples. They exist to pressure particular
+runtime paths and make semantic work, Number realization, allocation, and
+substrate costs visible.
+
+- `selfhost-three-level.ai` — host interpreter -> selfhost -> selfhost -> `1 + 2 * 3`
+- `adaptive-number-rational.ai` — compact exact rational arithmetic
+- `adaptive-number-host-math.ai` — host `math/ffi` binary64-return boundary
+
+## Adaptive Number acceptance witnesses
+
+The three adaptive-number workloads are retained as durable profiling witnesses:
+
+- `selfhost-three-level.ai` demonstrates small-integer dominance through three interpreter levels;
+- `adaptive-number-rational.ai` demonstrates compact-rational coverage with no arbitrary-precision promotion;
+- `adaptive-number-host-math.ai` separates host call-return carriers from arithmetic realization and exercises certified versus fallback binary arithmetic.
+
+Acceptance measurements are recorded in `docs/adaptive-number-results.md`.
+
+## Alpha-36 runtime realization survey
+
+`runtime-realization-survey.sh` captures the allocation-space and
+allocation-object views used by `proposals/completed/runtime-realization-survey.md`. It
+runs the three-level self-host workload and the PDP-11 Cut 7 10x comparison
+witness, writing ordinary Go allocation profiles plus flat/cumulative pprof
+tables.
+
+This survey is attribution-only: it selects the next semantic realization
+family from evidence and does not presume that strings, AST values, or another
+family require an adaptive representation.
+
+
+### Immutable string observation final gate
+
+Run the complete correctness/performance gate without leaving generated output
+inside the repository:
 
 ```sh
-make build
-extra/profiling/sweep.sh profile-results
+extra/profiling/string-observation-gate.sh
 ```
 
-The output directory also contains `manifest.txt` with the Aiki version, Go version, host, Git description, and generation time.
+The default evidence directory and archive are:
 
-Each workload produces:
+```text
+/tmp/aiki-string-observation-gate/
+/tmp/aiki-string-observation-gate.tar.gz
+```
 
-- `<name>.txt` — Aiki semantic counts, source attribution, and measured-interval
-  Go realization totals;
-- `<name>.cpu.pprof` — Go CPU profile with Aiki correlation labels;
-- `<name>.cpu.top.txt` — a textual CPU top report;
-- `<name>.cpu.tags.txt` — the Aiki correlation labels observed in the CPU profile;
-- `<name>.allocs.pprof` — ordinary Go allocation profile;
-- `<name>.allocs.top.txt` — a textual allocation top report.
+The gate runs `make validate`, the focused mixed-width Unicode indexing witness,
+and the post-fix self-host/PDP allocation survey.
 
-CPU profile labels identify `aiki_layer`, `aiki_function`, `aiki_file`,
-`aiki_line`, and `aiki_primitive`. Go's pprof labels are not attached to the
-allocation profile, so allocation correlation is intentionally not claimed.
-The measured-interval `alloc_bytes`, `mallocs`, and `gc_cycles` in the
-text report are the paired realization totals for the Aiki evaluation interval.
+## Alpha-38 runtime realization survey
 
-Workloads:
+`alpha38-runtime-survey.sh` is the post-environment attribution gate. It wraps
+the established runtime realization survey, records the exact alpha-38
+repository/executable baseline, captures independent self-host/PDP counts, and
+packages the evidence outside the repository:
 
-- `01-evaluator-loop.ai` — evaluator arithmetic/comparison/while path;
-- `02-tail-recursion.ai` — proper tail-call path;
-- `03-list-append.ai` — persistent list growth and `_append` substrate work;
-- `04-store-bits.ai` — module calls, mutable store, and bit operations;
-- `05-regex-ffi.ai` — repeated Aiki-to-Go regex boundary crossing;
-- `06-concurrency.ai` — synchronized spawn/channel/send/receive work.
+```sh
+extra/profiling/alpha38-runtime-survey.sh
+```
+
+Default archive:
+
+```text
+/tmp/aiki-runtime-survey-alpha38.tar.gz
+```
+
+This survey does not inherit the candidate ordering from earlier runtime waves.
+
+
+## Four-Way Life runtime survey
+
+`four-way-life-runtime-survey.sh` adds the canonical heterogeneous application
+witness to the runtime evidence suite.
+
+It profiles:
+
+- the coordinator for 5 headless generations at 60x40, seed 42;
+- Worker A, B, C, and D independently on the same deterministic generation
+  frame;
+- one complete five-process headless run for whole-application wall time.
+
+The coordinator and four worker allocation profiles remain separate by design.
+They exercise different load-bearing domains, so merging them would destroy
+useful attribution.
+
+Run directly:
+
+```sh
+extra/profiling/four-way-life-runtime-survey.sh
+```
+
+or as part of the complete alpha-38 survey:
+
+```sh
+extra/profiling/alpha38-runtime-survey.sh
+```
+
+Generated results default to `/tmp` and are not repository artifacts.

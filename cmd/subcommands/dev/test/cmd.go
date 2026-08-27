@@ -6,6 +6,7 @@
 //	aiki test lib/math
 //	aiki test path/to/foo_test.ai
 //	aiki test -cover ./...
+//	aiki test -cover -coverview=file ./...
 //	aiki test -coverprofile=coverage.out ./...
 package test
 
@@ -17,9 +18,12 @@ import (
 	"sort"
 	"strings"
 
+	"aiki/engine/coverage"
+	"aiki/engine/observe"
 	"aiki/engine/runner"
 	"aiki/engine/runtime/hal/substrate"
-	"aiki/engine/semantics/evaluator"
+	"aiki/engine/syntax"
+	"aiki/engine/syntax/grammar"
 )
 
 // Run is the entry point for the `aiki test` subcommand.
@@ -27,10 +31,15 @@ func Run(args []string) int {
 	fs := flag.NewFlagSet("test", flag.ExitOnError)
 	cover := fs.Bool("cover", false, "enable coverage analysis")
 	coverprofile := fs.String("coverprofile", "", "write coverage profile to file")
+	coverview := fs.String("coverview", "summary", "coverage view: summary, file, function, module, layer, scope")
 	fs.Parse(args)
 
 	if *coverprofile != "" {
 		*cover = true
+	}
+	if *cover && !validCoverageView(*coverview) {
+		fmt.Fprintf(os.Stderr, "aiki test: invalid -coverview %q (want summary, file, function, module, layer, or scope)\n", *coverview)
+		return 1
 	}
 
 	targets := fs.Args()
@@ -48,41 +57,47 @@ func Run(args []string) int {
 		return 1
 	}
 
+	// Coverage spans many independent test-program executions. Each execution gets
+	// its own bounded nervous-system capture; immutable observations are merged
+	// only after that execution completes. This keeps network capacity and
+	// identity lifetime aligned with the program being observed rather than
+	// accumulating unrelated AST identities across the entire repository run.
+	var coverageHits []observe.EvalSiteCount
+
 	totalPassed := 0
 	totalFailed := 0
 	anyFailed := false
 
-	// Merged coverage across all test files.
-	var mergedCoverage map[string]int64
-
 	for _, f := range files {
-		substrate.ResetTestState()
-		substrate.SetTestFile(f)
+		rt := substrate.NewGoRuntime()
+		rt.ResetTestState()
+		rt.SetTestFile(f)
 
 		var runErr error
 		if *cover {
-			counters := evaluator.NewCoverageCounters()
-			counters, runErr = runner.RunWithCounters(f, counters)
-			cov := counters.Coverage()
-			if mergedCoverage == nil {
-				mergedCoverage = cov
-			} else {
-				for k, v := range cov {
-					mergedCoverage[k] += v
-				}
+			schema := observe.NewObservationSchema()
+			network := observe.NewNetwork(observe.NewNodeRegistry(), schema, observe.NetworkConfig{
+				Depth: observe.DepthFlat, NodeHitCapacity: 1 << 18,
+			})
+			evalCapture := observe.NewEvalCapture(network)
+			runErr = runner.RunWithEvalProbeRuntime(f, evalCapture, rt)
+			if runErr == nil {
+				coverageHits = append(coverageHits, evalCapture.Hits()...)
 			}
 		} else {
-			runErr = runner.Run(f)
+			runErr = runner.RunWithRuntime(f, rt)
 		}
 
 		if runErr != nil {
+			rt.CloseAllResources()
 			fmt.Fprintf(os.Stderr, "FAIL %s\n    %v\n", f, runErr)
 			anyFailed = true
 			totalFailed++
 			continue
 		}
 
-		passed, failed, failures := substrate.TestResults()
+		passed, failed, failures := rt.TestResults()
+		rt.CloseAllResources()
 		totalPassed += passed
 		totalFailed += failed
 
@@ -99,13 +114,19 @@ func Run(args []string) int {
 
 	fmt.Fprintf(os.Stdout, "\n%d tests, %d passed, %d failed\n", totalPassed+totalFailed, totalPassed, totalFailed)
 
-	if *cover && mergedCoverage != nil {
-		printCoverageSummary(mergedCoverage)
-	}
-
-	if *coverprofile != "" && mergedCoverage != nil {
-		if err := writeCoverageProfile(*coverprofile, mergedCoverage); err != nil {
-			fmt.Fprintf(os.Stderr, "aiki test: writing coverage profile: %v\n", err)
+	if *cover {
+		hits := coverageHits
+		model, modelErr := buildCoverageModel(targets, hits)
+		if modelErr != nil {
+			fmt.Fprintf(os.Stderr, "aiki test: coverage model: %v\n", modelErr)
+			return 1
+		}
+		report := coverage.Analyze(model, hits)
+		printCoverage(report, *coverview)
+		if *coverprofile != "" {
+			if err := writeCoverageProfile(*coverprofile, coverage.HitCounts(hits)); err != nil {
+				fmt.Fprintf(os.Stderr, "aiki test: writing coverage profile: %v\n", err)
+			}
 		}
 	}
 
@@ -115,86 +136,226 @@ func Run(args []string) int {
 	return 0
 }
 
-// printCoverageSummary groups coverage hits by file and prints a percentage
-// based on the ratio of hit lines to total source lines.
-func printCoverageSummary(coverage map[string]int64) {
-	// Group by file.
-	fileHits := map[string]map[int]bool{}
-	for key := range coverage {
-		file, line := parseCoverKey(key)
-		if file == "" || file == "<prelude>" {
-			continue
-		}
-		if fileHits[file] == nil {
-			fileHits[file] = map[int]bool{}
-		}
-		fileHits[file][line] = true
+func validCoverageView(v string) bool {
+	switch v {
+	case "summary", "file", "function", "module", "layer", "scope":
+		return true
+	default:
+		return false
 	}
+}
 
-	// Sort files for stable output.
-	var files []string
-	for f := range fileHits {
-		files = append(files, f)
-	}
-	sort.Strings(files)
-
+func printCoverage(report coverage.Report, view string) {
 	fmt.Fprintln(os.Stdout, "")
-	totalHit := 0
-	totalLines := 0
-	for _, f := range files {
-		// Skip prelude and test infrastructure.
-		if strings.Contains(f, "prelude") || strings.HasSuffix(f, "_test.ai") {
-			continue
-		}
-		lines := countSourceLines(f)
-		if lines == 0 {
-			continue
-		}
-		hit := len(fileHits[f])
-		pct := float64(hit) / float64(lines) * 100
-		fmt.Fprintf(os.Stdout, "coverage: %s\t%.1f%% (%d/%d lines)\n", f, pct, hit, lines)
-		totalHit += hit
-		totalLines += lines
+	if view == "summary" {
+		fmt.Fprintln(os.Stdout, "Coverage summary")
+		printRollups("", coverageByScope(report))
+		t := report.Total()
+		printRollup("all executable Aiki", t)
+
+		fmt.Fprintln(os.Stdout, "\nSupported libraries")
+		printRollups("", supportedLibraryCoverage(report))
+		fmt.Fprintln(os.Stdout, "\nExperiments")
+		printRollups("", experimentCoverage(report))
+		return
 	}
-	if totalLines > 0 {
-		pct := float64(totalHit) / float64(totalLines) * 100
-		fmt.Fprintf(os.Stdout, "coverage: total\t\t%.1f%% (%d/%d lines)\n", pct, totalHit, totalLines)
+
+	var title string
+	var rows []coverage.Rollup
+	switch view {
+	case "file":
+		title, rows = "Coverage by file", report.ByFile()
+	case "function":
+		title, rows = "Coverage by function", report.ByFunction()
+	case "module":
+		title, rows = "Coverage by supported library", supportedLibraryCoverage(report)
+	case "layer":
+		title, rows = "Coverage by layer", report.ByLayer()
+	case "scope":
+		title, rows = "Coverage by scope", coverageByScope(report)
+	}
+	fmt.Fprintln(os.Stdout, title)
+	printRollups("", rows)
+}
+
+// coverageScope is repository policy, not part of the portable coverage model or
+// profiling-network identity. It maps this repository's top-level source roles
+// onto report populations; other codebases can apply different path policy.
+func coverageScope(file string) string {
+	p := filepath.ToSlash(filepath.Clean(file))
+	parts := strings.Split(p, "/")
+	for i, part := range parts {
+		switch part {
+		case "lib":
+			return "supported"
+		case "experiments":
+			return "experiments"
+		case "extra":
+			if i+1 < len(parts) && (parts[i+1] == "samples" || parts[i+1] == "examples") {
+				return "examples"
+			}
+		}
+	}
+	return "auxiliary"
+}
+
+func coverageByScope(report coverage.Report) []coverage.Rollup {
+	return report.Rollup(func(line coverage.LineRecord) string { return coverageScope(line.File) }, nil)
+}
+
+func supportedLibraryCoverage(report coverage.Report) []coverage.Rollup {
+	return report.Rollup(
+		func(line coverage.LineRecord) string { return line.Module },
+		func(line coverage.LineRecord) bool { return coverageScope(line.File) == "supported" },
+	)
+}
+
+func experimentName(file string) string {
+	p := filepath.ToSlash(filepath.Clean(file))
+	parts := strings.Split(p, "/")
+	for i, part := range parts {
+		if part == "experiments" && i+1 < len(parts) {
+			return parts[i+1]
+		}
+	}
+	return ""
+}
+
+func experimentCoverage(report coverage.Report) []coverage.Rollup {
+	return report.Rollup(
+		func(line coverage.LineRecord) string { return experimentName(line.File) },
+		func(line coverage.LineRecord) bool { return coverageScope(line.File) == "experiments" },
+	)
+}
+
+func printRollups(prefix string, rows []coverage.Rollup) {
+	for _, row := range rows {
+		printRollup(prefix+row.Name, row)
 	}
 }
 
-func parseCoverKey(key string) (string, int) {
-	idx := strings.LastIndex(key, ":")
-	if idx < 0 {
-		return "", 0
+func printRollup(name string, row coverage.Rollup) {
+	if row.Total == 0 {
+		return
 	}
-	file := key[:idx]
-	line := 0
-	for _, c := range key[idx+1:] {
-		if c >= '0' && c <= '9' {
-			line = line*10 + int(c-'0')
-		}
-	}
-	return file, line
+	pct := float64(row.Hit) / float64(row.Total) * 100
+	fmt.Fprintf(os.Stdout, "  %-40s %5.1f%% (%d/%d lines)\n", name, pct, row.Hit, row.Total)
 }
 
-func countSourceLines(path string) int {
-	data, err := os.ReadFile(path)
+// buildCoverageModel constructs static anatomy from source selected by the test
+// targets, then adds any dynamically observed dependency source outside those
+// targets. The static side therefore includes wholly unexecuted source in the
+// requested scope without losing imported dependencies.
+func buildCoverageModel(targets []string, hits []observe.EvalSiteCount) (coverage.Model, error) {
+	sources, err := discoverCoverageSources(targets)
 	if err != nil {
-		return 0
+		return coverage.Model{}, err
 	}
-	lines := 0
-	for _, b := range data {
-		if b == '\n' {
-			lines++
+	for _, hit := range hits {
+		f := hit.Site.File
+		if !coverableSourcePath(f) {
+			continue
+		}
+		if _, err := os.Stat(f); err == nil {
+			sources[f] = true
 		}
 	}
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		lines++
+
+	g, err := grammar.Load("grammar.ebnfx", syntax.EbnfxSource, "grammar.help", syntax.HelpSource)
+	if err != nil {
+		return coverage.Model{}, fmt.Errorf("loading grammar: %w", err)
 	}
-	return lines
+	paths := make([]string, 0, len(sources))
+	for path := range sources {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+
+	var model coverage.Model
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return coverage.Model{}, fmt.Errorf("reading %s: %w", path, err)
+		}
+		lexer := syntax.NewLexer(g, path, string(data), nil)
+		tokens, err := lexer.Tokenize()
+		if err != nil {
+			return coverage.Model{}, fmt.Errorf("lexer %s: %w", path, err)
+		}
+		parser := syntax.NewParser(g, tokens, string(data), nil)
+		ast, err := parser.Parse()
+		if err != nil {
+			return coverage.Model{}, fmt.Errorf("parser %s: %w", path, err)
+		}
+		part := coverage.FromAST(ast)
+		model.Sites = append(model.Sites, part.Sites...)
+	}
+	return model, nil
 }
 
-func writeCoverageProfile(path string, coverage map[string]int64) error {
+func discoverCoverageSources(targets []string) (map[string]bool, error) {
+	out := make(map[string]bool)
+	for _, target := range targets {
+		if target == "./..." {
+			target = "."
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			return nil, err
+		}
+		root := target
+		if !info.IsDir() {
+			root = filepath.Dir(target)
+		}
+		err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if path != root && skipCoverageDir(path) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if coverableSourcePath(path) {
+				out[path] = true
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func skipCoverageDir(path string) bool {
+	p := filepath.ToSlash(filepath.Clean(path))
+	parts := strings.Split(p, "/")
+	for _, part := range parts {
+		switch part {
+		case ".git", "ai", "test":
+			return true
+		}
+	}
+	return false
+}
+
+func coverableSourcePath(path string) bool {
+	if path == "" || strings.HasPrefix(path, "<") || !strings.HasSuffix(path, ".ai") || strings.HasSuffix(path, "_test.ai") {
+		return false
+	}
+	p := filepath.ToSlash(filepath.Clean(path))
+	if strings.Contains(p, "/test/") || strings.HasPrefix(p, "test/") {
+		return false
+	}
+	if strings.HasSuffix(p, "engine/runtime/prelude/prelude.ai") {
+		return false
+	}
+	return true
+}
+
+func writeCoverageProfile(path string, hits map[string]map[int]int64) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
@@ -202,25 +363,21 @@ func writeCoverageProfile(path string, coverage map[string]int64) error {
 	defer f.Close()
 
 	fmt.Fprintln(f, "mode: count")
-
-	// Sort keys for stable output.
-	var keys []string
-	for k := range coverage {
-		keys = append(keys, k)
+	var files []string
+	for file := range hits {
+		files = append(files, file)
 	}
-	sort.Strings(keys)
-
-	for _, key := range keys {
-		file, line := parseCoverKey(key)
-		if file == "" || file == "<prelude>" || strings.HasSuffix(file, "_test.ai") {
-			continue
+	sort.Strings(files)
+	for _, file := range files {
+		var lines []int
+		for line := range hits[file] {
+			lines = append(lines, line)
 		}
-		count := coverage[key]
-		// Go coverprofile format: file:startline.col,endline.col statements count
-		// We approximate with line-level granularity.
-		fmt.Fprintf(f, "%s:%d.1,%d.1 1 %d\n", file, line, line, count)
+		sort.Ints(lines)
+		for _, line := range lines {
+			fmt.Fprintf(f, "%s:%d.1,%d.1 1 %d\n", file, line, line, hits[file][line])
+		}
 	}
-
 	return nil
 }
 

@@ -8,13 +8,32 @@ import (
 	"aiki/engine/syntax/grammar"
 )
 
+// parserNoMatch is the internal speculative mismatch signal. It carries no
+// diagnostic payload; the Parser records the best failure separately.
+type parserNoMatch struct{}
+
+func (parserNoMatch) Error() string { return "no match" }
+
+var errParserNoMatch error = parserNoMatch{}
+
+type failureExpectationKind uint8
+
+const (
+	failureExpectationText failureExpectationKind = iota
+	failureExpectationTerminal
+)
+
 // ParseFailure captures the best error context for reporting.
 type ParseFailure struct {
 	Pos               engine.Position // where failure occurred
 	Got               string          // actual token
 	Expected          string          // what was expected
-	Stack             []string        // production stack (outermost first)
+	Production        string          // innermost production carrying @error metadata
+	Stack             []string        // legacy compatibility; parser no longer materializes this stack
 	NewlineTerminated bool            // a grammar-declared newline boundary caused this leftover continuation
+
+	expectationKind failureExpectationKind
+	terminal        string
 }
 
 type Parser struct {
@@ -24,9 +43,10 @@ type Parser struct {
 	furthest             int // furthest position reached
 	source               string
 	observer             engine.Observer
-	stack                []string      // current production stack
-	failure              *ParseFailure // best failure so far
-	syntheticTerminators map[int]bool  // filtered-token indexes inserted by the newline policy
+	errorProduction      string       // innermost active production carrying @error metadata
+	failure              ParseFailure // best failure so far, stored in-place
+	hasFailure           bool
+	syntheticTerminators map[int]bool // filtered-token indexes inserted by the newline policy
 	continuationTokens   map[string]bool
 	continuationLexemes  map[string]bool
 }
@@ -36,35 +56,14 @@ func NewParser(g *grammar.Grammar, tokens []Token, source string, observer engin
 		observer = engine.SilentObserver{}
 	}
 
-	// Compile the grammar-declared newline policy once for this token stream.
-	// The parser applies the policy generically; Aiki's particular completion
-	// tokens, lexemes, and suppression delimiters live only in grammar.ebnfx.
-	rule := g.Newline
-	afterToken := make(map[string]struct{}, len(rule.AfterToken))
-	for _, name := range rule.AfterToken {
-		afterToken[name] = struct{}{}
-	}
-	afterLexeme := make(map[string]struct{}, len(rule.AfterLexeme))
-	for _, lexeme := range rule.AfterLexeme {
-		afterLexeme[lexeme] = struct{}{}
-	}
-	suppressOpen := make(map[string]string, len(rule.SuppressIn))
-	suppressClose := make(map[string]struct{}, len(rule.SuppressIn))
-	for _, pair := range rule.SuppressIn {
-		suppressOpen[pair[0]] = pair[1]
-		suppressClose[pair[1]] = struct{}{}
-	}
-	endsStatement := func(tok Token) bool {
-		if _, ok := afterToken[tok.Type]; ok {
-			return true
-		}
-		_, ok := afterLexeme[tok.Lexeme]
-		return ok
-	}
+	// Apply the grammar-declared skip/newline policy through the same neutral
+	// normalization seam used by cross-implementation conformance.
+	filtered, syntheticTerminators := normalizeTokens(g, tokens)
 
 	// The same grammar analysis used by enginesmoke supplies continuation
 	// membership for the targeted leftover-token diagnostic. Failure to derive
 	// it must never make parsing unavailable; it only disables that refinement.
+	rule := g.Newline
 	continuationTokens := make(map[string]bool)
 	continuationLexemes := make(map[string]bool)
 	analysis := g.Analysis()
@@ -83,41 +82,6 @@ func NewParser(g *grammar.Grammar, tokens []Token, source string, observer engin
 		}
 	}
 
-	// Filter @skip tokens and normalize physical newlines into statement
-	// terminators according to the grammar-declared policy.
-	filtered := make([]Token, 0, len(tokens))
-	syntheticTerminators := make(map[int]bool)
-	var suppressStack []string
-	for _, tok := range tokens {
-		if def, ok := g.GetToken(tok.Type); ok && def.Skip {
-			continue
-		}
-
-		// Suppression is delimiter-aware rather than an aggregate depth. An
-		// unmatched or mismatched closer cannot drive state negative or cancel a
-		// later legitimate opener; the grammar parser will report the malformed
-		// delimiter itself downstream.
-		if len(suppressStack) > 0 && tok.Lexeme == suppressStack[len(suppressStack)-1] {
-			suppressStack = suppressStack[:len(suppressStack)-1]
-		} else if closer, ok := suppressOpen[tok.Lexeme]; ok {
-			suppressStack = append(suppressStack, closer)
-		} else if _, ok := suppressClose[tok.Lexeme]; ok {
-			// Unmatched/mismatched closer: ignore for normalization state.
-		}
-
-		if tok.Type == rule.Token {
-			if len(suppressStack) == 0 && len(filtered) > 0 && endsStatement(filtered[len(filtered)-1]) {
-				syntheticTerminators[len(filtered)] = true
-				filtered = append(filtered, Token{
-					Type:   "DELIMITER",
-					Lexeme: ";",
-					Pos:    tok.Pos,
-				})
-			}
-			continue
-		}
-		filtered = append(filtered, tok)
-	}
 	return &Parser{
 		grammar:              g,
 		tokens:               filtered,
@@ -143,7 +107,7 @@ func (p *Parser) Parse() (*Node, error) {
 		// so the diagnostic can explain the actual surface rule.
 		tok := p.tokens[p.pos]
 		p.recordFailure(tok.Pos, tok.Lexeme, "end of input")
-		if p.failure != nil && p.pos > 0 && p.syntheticTerminators[p.pos-1] && p.isContinuation(tok) {
+		if p.hasFailure && p.pos > 0 && p.syntheticTerminators[p.pos-1] && p.isContinuation(tok) {
 			p.failure.NewlineTerminated = true
 		}
 		return nil, p.renderFailure()
@@ -155,24 +119,39 @@ func (p *Parser) isContinuation(tok Token) bool {
 	return p.continuationTokens[tok.Type] || p.continuationLexemes[tok.Lexeme]
 }
 
+func (f *ParseFailure) expectedText() string {
+	if f.expectationKind == failureExpectationTerminal {
+		return "'" + f.terminal + "'"
+	}
+	return f.Expected
+}
+
 // renderFailure formats the best failure using grammar metadata.
 func (p *Parser) renderFailure() error {
-	if p.failure == nil {
-		return fmt.Errorf("parse error")
+	if !p.hasFailure {
+		return &SourceError{Kind: "parse", Message: "parse error", Rendered: "parse error"}
 	}
 
-	f := p.failure
+	f := &p.failure
 	line := engine.GetSourceLine(p.source, f.Pos.Line)
 	caret := engine.FormatCaret(f.Pos.Col)
 
-	// Find the most relevant production in stack with @error
-	// Search from innermost (end) to outermost (start) - prefer specific errors
-	var prodName string
+	// The parser records the innermost active production carrying @error
+	// metadata at failure time. This is the only production-stack fact needed
+	// for rendering, so speculative parsing does not materialize stack copies.
+	prodName := f.Production
 	var meta grammar.Meta
-	for i := len(f.Stack) - 1; i >= 0; i-- {
-		name := f.Stack[i]
-		if prod, ok := p.grammar.GetProduction(name); ok {
-			if prod.Meta.Error != "" {
+	if prodName != "" {
+		if prod, ok := p.grammar.GetProduction(prodName); ok {
+			meta = prod.Meta
+		}
+	}
+	// Preserve rendering compatibility for ParseFailure values manually built
+	// with the legacy Stack field. Normal parser operation never populates it.
+	if prodName == "" {
+		for i := len(f.Stack) - 1; i >= 0; i-- {
+			name := f.Stack[i]
+			if prod, ok := p.grammar.GetProduction(name); ok && prod.Meta.Error != "" {
 				prodName = name
 				meta = prod.Meta
 				break
@@ -180,36 +159,40 @@ func (p *Parser) renderFailure() error {
 		}
 	}
 
+	expected := f.expectedText()
+
 	// For closing delimiters like '}' or ')', use the raw terminal error
-	// since "expected '}'" is clearer than a production error
-	isClosingDelim := f.Expected == "'}'" || f.Expected == "')'" || f.Expected == "']'"
+	// since "expected '}'" is clearer than a production error.
+	isClosingDelim := expected == "'}'" || expected == "')'" || expected == "']'"
 
-	// Build error message
-	var msg strings.Builder
-	msg.WriteString(fmt.Sprintf("%s:%d:%d:\n", p.getFile(), f.Pos.Line, f.Pos.Col))
-	msg.WriteString(line + "\n")
-	msg.WriteString(caret + "\n")
-
+	var detail strings.Builder
 	if f.NewlineTerminated && p.grammar.Newline != nil {
-		msg.WriteString("the previous newline ended the statement")
+		detail.WriteString("the previous newline ended the statement")
 		if help := p.grammar.Newline.Meta.Help; help != "" {
-			msg.WriteString(fmt.Sprintf("\n\nnewline: %s", help))
+			detail.WriteString(fmt.Sprintf("\n\nnewline: %s", help))
 		}
-		msg.WriteString(fmt.Sprintf("\n\n'%s' continues an expression, but the newline terminated the expression before it.", f.Got))
-		msg.WriteString(fmt.Sprintf("\nPlace '%s' before the newline it continues.", f.Got))
+		detail.WriteString(fmt.Sprintf("\n\n'%s' continues an expression, but the newline terminated the expression before it.", f.Got))
+		detail.WriteString(fmt.Sprintf("\nPlace '%s' before the newline it continues.", f.Got))
 	} else if prodName != "" && meta.Error != "" && !isClosingDelim {
-		msg.WriteString(fmt.Sprintf("%s: %s", prodName, meta.Error))
+		detail.WriteString(fmt.Sprintf("%s: %s", prodName, meta.Error))
 		if meta.Template != "" {
-			msg.WriteString(fmt.Sprintf("\n\nSyntax: %s", meta.Template))
+			detail.WriteString(fmt.Sprintf("\n\nSyntax: %s", meta.Template))
 		}
 	} else {
-		msg.WriteString(fmt.Sprintf("expected %s", f.Expected))
+		detail.WriteString(fmt.Sprintf("expected %s", expected))
 		if f.Got != "" && f.Got != "EOF" && f.Got != "end of input" {
-			msg.WriteString(fmt.Sprintf(", got '%s'", f.Got))
+			detail.WriteString(fmt.Sprintf(", got '%s'", f.Got))
 		}
 	}
 
-	return fmt.Errorf("%s", msg.String())
+	message := detail.String()
+	var rendered strings.Builder
+	rendered.WriteString(fmt.Sprintf("%s:%d:%d:\n", p.getFile(), f.Pos.Line, f.Pos.Col))
+	rendered.WriteString(line + "\n")
+	rendered.WriteString(caret + "\n")
+	rendered.WriteString(message)
+
+	return &SourceError{Kind: "parse", Pos: f.Pos, Message: message, Rendered: rendered.String()}
 }
 
 // getFile returns the source file name (or "<input>" if unknown).
@@ -222,23 +205,43 @@ func (p *Parser) getFile() string {
 
 // recordFailure records a failure if it's at or beyond the furthest position.
 func (p *Parser) recordFailure(pos engine.Position, got, expected string) {
-	// Only update if this is further than previous best
-	// Use >= to prefer later failures at the same position (more context)
+	// Only update if this is further than previous best. Use >= to prefer later
+	// failures at the same position, preserving the existing context rule.
 	tokenPos := p.pos
-	if p.failure != nil && tokenPos < p.furthest {
+	if p.hasFailure && tokenPos < p.furthest {
 		return
 	}
 
-	// Copy current stack
-	stack := make([]string, len(p.stack))
-	copy(stack, p.stack)
+	// Keep the best failure in-place. The current @error-bearing production is
+	// maintained incrementally by parseProduction, so speculative failure
+	// recording performs no production-stack copy and no failure allocation.
+	p.failure.Pos = pos
+	p.failure.Got = got
+	p.failure.Expected = expected
+	p.failure.expectationKind = failureExpectationText
+	p.failure.terminal = ""
+	p.failure.Production = p.errorProduction
+	p.failure.Stack = nil
+	p.failure.NewlineTerminated = false
+	p.hasFailure = true
+	p.furthest = tokenPos
+}
 
-	p.failure = &ParseFailure{
-		Pos:      pos,
-		Got:      got,
-		Expected: expected,
-		Stack:    stack,
+func (p *Parser) recordTerminalFailure(pos engine.Position, got, terminal string) {
+	tokenPos := p.pos
+	if p.hasFailure && tokenPos < p.furthest {
+		return
 	}
+
+	p.failure.Pos = pos
+	p.failure.Got = got
+	p.failure.Expected = ""
+	p.failure.expectationKind = failureExpectationTerminal
+	p.failure.terminal = terminal
+	p.failure.Production = p.errorProduction
+	p.failure.Stack = nil
+	p.failure.NewlineTerminated = false
+	p.hasFailure = true
 	p.furthest = tokenPos
 }
 
@@ -248,9 +251,14 @@ func (p *Parser) parseProduction(name string) (*Node, error) {
 		return nil, fmt.Errorf("undefined production: %s", name)
 	}
 
-	// Push onto stack
-	p.stack = append(p.stack, name)
-	defer func() { p.stack = p.stack[:len(p.stack)-1] }()
+	// Track only the innermost active production whose metadata can affect a
+	// rendered failure. The former full production stack existed solely to
+	// recover this one fact after speculative parsing.
+	previousErrorProduction := p.errorProduction
+	if prod.Meta.Error != "" {
+		p.errorProduction = name
+	}
+	defer func() { p.errorProduction = previousErrorProduction }()
 
 	startPos := p.pos
 	startTok := p.peek()
@@ -312,7 +320,7 @@ func (p *Parser) parseAlternative(alt *grammar.Alternative) ([]*Node, error) {
 	}
 	// Don't record failure here - let the deeper failures stand
 	// They have more specific information about what was expected
-	return nil, fmt.Errorf("no alternative matched")
+	return nil, errParserNoMatch
 }
 
 func (p *Parser) parseRepetition(rep *grammar.Repetition) ([]*Node, error) {
@@ -342,13 +350,13 @@ func (p *Parser) parseOption(opt *grammar.Option) ([]*Node, error) {
 func (p *Parser) parseTerminal(term *grammar.Terminal) ([]*Node, error) {
 	if p.pos >= len(p.tokens) {
 		tok := p.peek()
-		p.recordFailure(tok.Pos, "end of input", fmt.Sprintf("'%s'", term.Value))
-		return nil, fmt.Errorf("unexpected end of input")
+		p.recordTerminalFailure(tok.Pos, "end of input", term.Value)
+		return nil, errParserNoMatch
 	}
 	tok := p.tokens[p.pos]
 	if tok.Lexeme != term.Value {
-		p.recordFailure(tok.Pos, tok.Lexeme, fmt.Sprintf("'%s'", term.Value))
-		return nil, fmt.Errorf("expected '%s'", term.Value)
+		p.recordTerminalFailure(tok.Pos, tok.Lexeme, term.Value)
+		return nil, errParserNoMatch
 	}
 	p.advance()
 	return []*Node{{Type: "TERMINAL", Value: tok.Lexeme, Pos: tok.Pos}}, nil
@@ -366,12 +374,12 @@ func (p *Parser) parseTokenRef(ref *grammar.TokenRef) ([]*Node, error) {
 	if p.pos >= len(p.tokens) {
 		tok := p.peek()
 		p.recordFailure(tok.Pos, "end of input", ref.Name)
-		return nil, fmt.Errorf("unexpected end of input")
+		return nil, errParserNoMatch
 	}
 	tok := p.tokens[p.pos]
 	if !p.matchesToken(tok, ref.Name) {
 		p.recordFailure(tok.Pos, tok.Lexeme, ref.Name)
-		return nil, fmt.Errorf("expected %s", ref.Name)
+		return nil, errParserNoMatch
 	}
 	p.advance()
 	return []*Node{{Type: ref.Name, Value: tok.Lexeme, Pos: tok.Pos}}, nil

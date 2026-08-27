@@ -14,7 +14,7 @@ import (
 	"aiki/engine/syntax"
 	"aiki/engine/syntax/grammar"
 
-	aikifmt "aiki/cmd/subcommands/tools/fmt"
+	aikifmt "aiki/engine/formatter"
 )
 
 // Run executes the debug subcommand with the given arguments.
@@ -111,6 +111,7 @@ func run(path, stage string, trace, tracePrelude bool, stdout, stderr io.Writer)
 
 		// Create prelude environment
 		preludeEnv := value.NewEnvWithScope(value.ScopePrelude)
+		preludeEnv.SetAuthority(rt.AuthorityForSource("engine/runtime/prelude/prelude.ai"))
 		preludeEnv.SetFile("<prelude>")
 		preludeEnv.SetSource(prelude.Source)
 

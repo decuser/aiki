@@ -2,37 +2,39 @@
 package substrate
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime/pprof"
-	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"aiki/engine"
 	"aiki/engine/runtime/hal"
+	"aiki/engine/runtime/help"
+	"aiki/engine/runtime/modules"
+	"aiki/engine/runtime/primitives"
 	"aiki/engine/semantics/value"
-)
-
-// Stdout and Stdin for I/O redirection.
-var (
-	Stdout  io.Writer  = os.Stdout
-	Stdin   io.Reader  = os.Stdin
-	UserEnv *value.Env // Set by REPL session for delete() to access
 )
 
 // BuiltinFunc is a HAL-level function that may use evaluation context.
 // Simple builtins ignore ctx; intrinsics (import, export, apply, etc.) use it.
 type BuiltinFunc func(args []value.Value, ctx *hal.EvalContext) value.Value
+type ProbeBuiltinFunc func(args []value.Value, probe engine.SemanticProbe) value.Value
 
 // Builtin is a HAL-level function implementing value.Callable.
 type Builtin struct {
-	name    string
-	fn      BuiltinFunc
-	runtime *GoRuntime // back-reference for context access
+	name           string
+	profileOrdinal uint32
+	fn             BuiltinFunc
+	runtime        *GoRuntime // back-reference for context access
+	needsContext   bool
+	probeFn        ProbeBuiltinFunc
 }
 
 func (b *Builtin) Type() value.Type { return value.FunctionType }
@@ -47,33 +49,181 @@ func (b *Builtin) CallWithContext(args []value.Value, ctx *hal.EvalContext) valu
 	return b.fn(args, ctx)
 }
 
+func (b *Builtin) NeedsEvalContext() bool      { return b.needsContext }
+func (b *Builtin) NeedsRealizationProbe() bool { return b.probeFn != nil }
+func (b *Builtin) CallWithProbe(args []value.Value, probe engine.SemanticProbe) value.Value {
+	if b.probeFn != nil {
+		return b.probeFn(args, probe)
+	}
+	return b.Call(args)
+}
+
 // Verify Builtin implements Callable
 var _ value.Callable = (*Builtin)(nil)
 var _ hal.ContextCallable = (*Builtin)(nil)
+var _ hal.EvalContextRequired = (*Builtin)(nil)
+var _ hal.ProbeCallable = (*Builtin)(nil)
+var _ hal.RealizationProbeRequired = (*Builtin)(nil)
 
-// GoRuntime implements hal.RuntimeContract using Go primitives.
-// It maintains a single registry of _prefixed HAL primitives.
-// User-visible names are defined in prelude.ai, not here.
+// GoRuntime implements hal.RuntimeContract using Go substrate bindings. Native
+// machinery is separated by architectural role, and only canonical host
+// operations populate hostBindings. User-visible names are defined in Aiki.
 type GoRuntime struct {
-	registry      map[string]*Builtin // _print, _read, etc - prelude only
-	mu            sync.RWMutex
-	profileLabels atomic.Bool
-	labelContexts sync.Map // map[engine.ProfileLabels]context.Context
-	asyncFaults   chan *value.Fault
+	intrinsics        map[string]*Builtin
+	runtimePrimitives map[string]*Builtin
+	providers         map[string]*Builtin
+	hostRegistry      map[string]*Builtin
+	services          map[string]*Builtin
+	hostBindings      map[string]hal.HostOperation
+	stdin             io.Reader
+	stdinReader       *bufio.Reader
+	stdout            io.Writer
+	stderr            io.Writer
+	pageOutput        func(string) bool
+	userEnv           *value.Env
+	moduleRegistry    *modules.ModuleRegistry
+	helpRegistry      *help.Registry
+	openCanvases      []*value.Canvas
+	canvasResources   map[*value.Canvas]*CanvasResource
+	nextCanvasID      uint64
+	programArgs       []string
+	workingDir        string
+	environment       map[string]string
+	envLookup         func(string) (string, bool)
+	rng               *rand.Rand
+	fileReaders       map[*value.File]*bufio.Reader
+	processResources  map[*value.Process]*ProcessResource
+	endpointResources map[*value.Endpoint]*EndpointResource
+	signalResources   map[*value.Channel]*SignalResource
+	listenerResources map[*value.Listener]*ListenerResource
+	datagramResources map[*value.Datagram]*DatagramResource
+	terminalResources map[*value.TerminalState]*TerminalResource
+	fileLockResources map[*value.FileLock]*FileLockResource
+	nextProcessID     uint64
+	nextEndpointID    uint64
+	nextListenerID    uint64
+	nextDatagramID    uint64
+	nextTerminalID    uint64
+	nextFileLockID    uint64
+	testState         runtimeTestState
+	mu                sync.RWMutex
+	profileLabels     atomic.Bool
+	labelContexts     sync.Map // map[engine.ProfileLabels]context.Context
+	asyncFaults       chan *value.Fault
 }
 
 // Verify GoRuntime implements RuntimeContract
 var _ hal.RuntimeContract = (*GoRuntime)(nil)
+var _ hal.HostOperationProvider = (*GoRuntime)(nil)
 var _ hal.ProfileLabeler = (*GoRuntime)(nil)
 
 // NewGoRuntime creates a new Go runtime substrate.
 func NewGoRuntime() *GoRuntime {
+	workingDir, err := os.Getwd()
+	if err != nil {
+		workingDir = "."
+	}
 	rt := &GoRuntime{
-		registry:    make(map[string]*Builtin),
-		asyncFaults: make(chan *value.Fault, 1),
+		intrinsics:        make(map[string]*Builtin),
+		runtimePrimitives: make(map[string]*Builtin),
+		providers:         make(map[string]*Builtin),
+		hostRegistry:      make(map[string]*Builtin),
+		services:          make(map[string]*Builtin),
+		hostBindings:      make(map[string]hal.HostOperation),
+		canvasResources:   make(map[*value.Canvas]*CanvasResource),
+		stdin:             os.Stdin,
+		stdinReader:       bufio.NewReader(os.Stdin),
+		stdout:            os.Stdout,
+		stderr:            os.Stderr,
+		workingDir:        workingDir,
+		environment:       snapshotHostEnvironment(),
+		rng:               rand.New(rand.NewSource(time.Now().UnixNano())),
+		fileReaders:       make(map[*value.File]*bufio.Reader),
+		processResources:  make(map[*value.Process]*ProcessResource),
+		endpointResources: make(map[*value.Endpoint]*EndpointResource),
+		signalResources:   make(map[*value.Channel]*SignalResource),
+		listenerResources: make(map[*value.Listener]*ListenerResource),
+		datagramResources: make(map[*value.Datagram]*DatagramResource),
+		terminalResources: make(map[*value.TerminalState]*TerminalResource),
+		fileLockResources: make(map[*value.FileLock]*FileLockResource),
+		asyncFaults:       make(chan *value.Fault, 1),
 	}
 	rt.registerHAL()
+	if err := rt.ValidateProfile(hal.DefaultRuntimeProfile); err != nil {
+		panic(err)
+	}
 	return rt
+}
+
+// SetIO replaces the runtime-owned standard input/output endpoints. Nil values
+// restore the corresponding process defaults.
+func (g *GoRuntime) SetIO(in io.Reader, out io.Writer) {
+	g.mu.Lock()
+	if in == nil {
+		in = os.Stdin
+	}
+	if out == nil {
+		out = os.Stdout
+	}
+	g.stdin = in
+	g.stdinReader = bufio.NewReader(in)
+	g.stdout = out
+	g.mu.Unlock()
+}
+
+// SetErrorOutput replaces the runtime-owned standard error endpoint. Nil
+// restores the process default.
+func (g *GoRuntime) SetErrorOutput(out io.Writer) {
+	g.mu.Lock()
+	if out == nil {
+		out = os.Stderr
+	}
+	g.stderr = out
+	g.mu.Unlock()
+}
+
+// SetPageOutput installs the optional runtime-owned pageable-text presenter.
+func (g *GoRuntime) SetPageOutput(fn func(string) bool) {
+	g.mu.Lock()
+	g.pageOutput = fn
+	g.mu.Unlock()
+}
+
+// SetUserEnv sets the session user environment used by REPL-only services such as delete.
+func (g *GoRuntime) SetUserEnv(env *value.Env) {
+	g.mu.Lock()
+	g.userEnv = env
+	g.mu.Unlock()
+}
+
+// SetModuleRegistry installs the runtime-owned module registry/cache.
+func (g *GoRuntime) SetModuleRegistry(registry *modules.ModuleRegistry) {
+	g.mu.Lock()
+	g.moduleRegistry = registry
+	g.mu.Unlock()
+}
+
+// SetHelpRegistry installs the runtime-owned prelude help/documentation registry.
+func (g *GoRuntime) SetHelpRegistry(registry *help.Registry) {
+	g.mu.Lock()
+	g.helpRegistry = registry
+	g.mu.Unlock()
+}
+
+// SetProgramArgs replaces the runtime-owned argument snapshot visible to system.args.
+func (g *GoRuntime) SetProgramArgs(args []string) {
+	g.mu.Lock()
+	g.programArgs = append(g.programArgs[:0], args...)
+	g.mu.Unlock()
+}
+
+// SetEnvLookup installs an optional environment lookup override for embedding/tests.
+// A nil lookup restores the runtime-owned environment view. Child processes
+// always inherit the runtime-owned environment snapshot.
+func (g *GoRuntime) SetEnvLookup(lookup func(string) (string, bool)) {
+	g.mu.Lock()
+	g.envLookup = lookup
+	g.mu.Unlock()
 }
 
 // Execute calls a registered primitive function.
@@ -95,7 +245,7 @@ func (g *GoRuntime) ReportAsyncFault(fault *value.Fault) {
 
 func (g *GoRuntime) Execute(name string, args []value.Value, ctx *hal.EvalContext) (value.Value, error) {
 	g.mu.RLock()
-	b, ok := g.registry[name]
+	b, ok := g.lookupBuiltin(name)
 	g.mu.RUnlock()
 
 	if !ok {
@@ -109,94 +259,77 @@ func (g *GoRuntime) Execute(name string, args []value.Value, ctx *hal.EvalContex
 	return result, nil
 }
 
-// HasBuiltin checks if a name is visible at the given scope.
-func (g *GoRuntime) HasBuiltin(name string, scope value.Scope) bool {
-	// export, import, and use are available in all scopes (they're language primitives)
+// authorityKey returns the architectural grant checked for a runtime binding.
+// Canonical host operations are authorized by HAL identity; non-HAL language,
+// provider, and service primitives retain their implementation primitive name.
+func (g *GoRuntime) authorityKey(name string) string {
+	g.mu.RLock()
+	op, ok := g.hostBindings[name]
+	g.mu.RUnlock()
+	if ok {
+		return op.Authority
+	}
+	return name
+}
+
+// HasBuiltin checks whether a runtime binding is executable under the supplied
+// lexical authority. Language intrinsics import/use/export remain constitutive
+// and do not consume a grant. Scope is intentionally not consulted.
+func (g *GoRuntime) HasBuiltin(name string, authority value.Authority) bool {
 	if name == "export" || name == "import" || name == "use" {
 		g.mu.RLock()
-		_, ok := g.registry["_"+name]
+		_, ok := g.intrinsics["_"+name]
 		g.mu.RUnlock()
 		return ok
 	}
-
-	// User scope cannot access any other builtins directly.
-	// All user-visible functions come from prelude.ai bindings in Env.
-	if scope == value.ScopeUser {
+	if !authority.Allows(g.authorityKey(name)) {
 		return false
 	}
-
-	// Prelude scope can access _prefixed HAL primitives.
 	g.mu.RLock()
-	_, ok := g.registry[name]
+	_, ok := g.lookupBuiltin(name)
 	g.mu.RUnlock()
 	return ok
 }
 
-// GetBuiltin returns a callable for the named builtin at the given scope.
-func (g *GoRuntime) GetBuiltin(name string, scope value.Scope) (value.Callable, bool) {
-	// export, import, and use are available in all scopes (they're language primitives)
+// GetBuiltin resolves a runtime binding only when lexical authority grants its
+// architectural key. Host operations use canonical HAL identities; other
+// primitives use their implementation primitive names.
+func (g *GoRuntime) GetBuiltin(name string, authority value.Authority) (value.Callable, bool) {
 	if name == "export" || name == "import" || name == "use" {
 		g.mu.RLock()
-		b, ok := g.registry["_"+name]
+		b, ok := g.intrinsics["_"+name]
 		g.mu.RUnlock()
 		return b, ok
 	}
-
-	// User scope cannot access any other builtins directly.
-	// All user-visible functions come from prelude.ai bindings in Env.
-	if scope == value.ScopeUser {
+	if !authority.Allows(g.authorityKey(name)) {
 		return nil, false
 	}
-
-	// Prelude scope can access _prefixed HAL primitives.
 	g.mu.RLock()
-	b, ok := g.registry[name]
+	b, ok := g.lookupBuiltin(name)
 	g.mu.RUnlock()
 	return b, ok
 }
 
-// BuiltinNames returns the names that are visible to a given scope.
-// This is intended for tooling like lint and fmt.
+// BuiltinNames returns the architectural runtime names visible to tooling.
+// Primitive classification and scope visibility are engine-owned; the Go
+// substrate binds implementations to that vocabulary.
 func (g *GoRuntime) BuiltinNames(scope value.Scope) []string {
-	set := make(map[string]bool)
-
-	// Language primitives that are always available.
-	set["import"] = true
-	set["use"] = true
-	set["export"] = true
-
-	// User scope cannot access _prefixed primitives directly.
-	if scope == value.ScopeUser {
-		out := make([]string, 0, len(set))
-		for k := range set {
-			out = append(out, k)
-		}
-		sort.Strings(out)
-		return out
-	}
-
-	// Prelude scope can access _prefixed HAL primitives.
-	g.mu.RLock()
-	for name := range g.registry {
-		set[name] = true
-	}
-	g.mu.RUnlock()
-
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	return primitives.NamesForScope(scope)
 }
 
-// register adds a builtin to the registry.
-// Panics if fn is nil - catches stub registrations at startup.
-func (g *GoRuntime) register(name string, fn BuiltinFunc) {
-	if fn == nil {
-		panic(fmt.Sprintf("HAL registration has nil function: %s", name))
+// registerHost registers an existing host-role compatibility primitive and
+// attaches the canonical host-operation contract that it realizes. Not every
+// host-role primitive has canonical metadata yet; canonical descriptors are a
+// stricter subset of this compatibility registry.
+func (g *GoRuntime) registerHost(op hal.HostOperation, fn BuiltinFunc) {
+	if op.Identity == "" || op.Primitive == "" || op.SubstrateProvenance == "" {
+		panic("host operation registration requires identity, primitive, and substrate provenance")
 	}
-	g.registry[name] = &Builtin{name: name, fn: fn, runtime: g}
+	if _, exists := g.hostBindings[op.Primitive]; exists {
+		panic(fmt.Sprintf("duplicate host operation registration: %s", op.Primitive))
+	}
+	g.registerPrimitive(op.Primitive, fn)
+	g.hostBindings[op.Primitive] = op
 }
 
 // resolveModulePath finds the .ai file for a module name.
@@ -245,6 +378,10 @@ func (g *GoRuntime) SetProfileLabels(enabled bool) {
 	g.profileLabels.Store(enabled)
 }
 
+func (g *GoRuntime) ProfileLabelsEnabled() bool {
+	return g.profileLabels.Load()
+}
+
 // WithProfileLabels executes fn under a cached pprof label context. It uses
 // SetGoroutineLabels rather than pprof.Do so repeated Aiki calls do not rebuild
 // context label maps on every invocation.
@@ -274,4 +411,5 @@ func (g *GoRuntime) profileContext(labels engine.ProfileLabels) context.Context 
 	return actual.(context.Context)
 }
 
-func (b *Builtin) ProfileName() string { return b.name }
+func (b *Builtin) ProfileName() string             { return b.name }
+func (b *Builtin) ProfilePrimitiveOrdinal() uint32 { return b.profileOrdinal }

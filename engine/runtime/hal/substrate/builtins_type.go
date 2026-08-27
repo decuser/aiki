@@ -37,10 +37,11 @@ func halOrd(args []value.Value, ctx *hal.EvalContext) value.Value {
 	case *value.Rune:
 		return value.NewNumber(int64(v.Val), 1)
 	case *value.String:
-		if len(v.Val) == 0 {
+		r, ok := v.FirstRune()
+		if !ok {
 			return value.NewNumber(0, 1)
 		}
-		return value.NewNumber(int64([]rune(v.Val)[0]), 1)
+		return value.NewNumber(int64(r), 1)
 	default:
 		return value.NewFault("ord: expected rune or string")
 	}
@@ -53,7 +54,7 @@ func valuesEqual(a, b value.Value) bool {
 	switch av := a.(type) {
 	case *value.Number:
 		bv := b.(*value.Number)
-		return av.Val.Cmp(bv.Val) == 0
+		return av.Compare(bv) == 0
 	case *value.String:
 		bv := b.(*value.String)
 		return av.Val == bv.Val
@@ -81,10 +82,10 @@ func halStackLimit(args []value.Value, ctx *hal.EvalContext) value.Value {
 		return value.NewFault("stack_limit: environment not available")
 	}
 	num, ok := args[0].(*value.Number)
-	if !ok || !num.Val.IsInt() {
+	if !ok || !num.IsInt() {
 		return value.NewFault("stack_limit: n must be integer >= 1")
 	}
-	n := num.Val.Num().Int64()
+	n := num.Int64Value()
 	if n < 1 {
 		return value.NewFault("stack_limit: n must be integer >= 1")
 	}

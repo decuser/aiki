@@ -1,5 +1,5 @@
 # Prelude - minimal core
-# This file runs with ScopePrelude, so it can access _prefixed HAL primitives.
+# This file has explicit runtime authority for only the _prefixed primitives it uses.
 # Only evaluator-privileged and irreducible primitives belong here.
 # Everything else lives in lib/.
 # Evaluator-privileged intrinsics
@@ -114,6 +114,14 @@ let to_decimal = (n, places) {
 
 let to_number = (s) {
 	_to_number(s)
+}
+
+let to_symbol = (s) {
+	_to_symbol(s)
+}
+
+let shaped = (sym, elements) {
+	_make_shaped_list(sym, elements)
 }
 
 # REPL control (evaluator-privileged)

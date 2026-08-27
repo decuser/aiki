@@ -9,11 +9,19 @@ import (
 )
 
 func (e *Evaluator) evalNumber(node *syntax.Node, env *value.Env) value.Value {
+	if cached, ok := e.numberLiterals.Load(node.Value); ok {
+		return cached.(*value.Number)
+	}
+
 	num, err := value.NewNumberFromString(node.Value)
 	if err != nil {
 		return e.makeFault(node, env, "invalid number: %s", node.Value)
 	}
-	return num
+
+	// Concurrent first observations may both parse, but only one immutable
+	// Number becomes authoritative for this evaluator/literal spelling.
+	actual, _ := e.numberLiterals.LoadOrStore(node.Value, num)
+	return actual.(*value.Number)
 }
 
 func (e *Evaluator) evalString(node *syntax.Node, env *value.Env) value.Value {
@@ -69,7 +77,7 @@ func (e *Evaluator) evalName(node *syntax.Node, env *value.Env) value.Value {
 
 	// Then check builtins via runtime (using env's scope)
 	if e.runtime != nil {
-		if builtin, ok := e.runtime.GetBuiltin(name, env.GetScope()); ok {
+		if builtin, ok := e.runtime.GetBuiltin(name, env.GetAuthority()); ok {
 			return builtin
 		}
 	}
@@ -102,16 +110,46 @@ func (e *Evaluator) evalFunc(node *syntax.Node, env *value.Env) value.Value {
 	}
 
 	return &value.Function{
-		Params: params,
-		Rest:   rest,
-		Body:   body,
-		Env:    env,
+		Params:          params,
+		Rest:            rest,
+		Body:            body,
+		Env:             env,
+		TailEnvReusable: bodyHasNoClosureLiteral(body),
+		ProfileFile:     env.GetFile(),
+		ProfileLine:     node.Pos.Line,
+		ProfileCol:      node.Pos.Col,
 	}
 }
 
+func bodyHasNoClosureLiteral(node *syntax.Node) bool {
+	if node == nil {
+		return true
+	}
+	for _, child := range node.Children {
+		if child.Type == "func_literal" {
+			return false
+		}
+		if !bodyHasNoClosureLiteral(child) {
+			return false
+		}
+	}
+	return true
+}
+
 func (e *Evaluator) evalList(node *syntax.Node, env *value.Env) value.Value {
+	elemCount := 0
+	for _, child := range node.Children {
+		if child.Type != "TERMINAL" && child.Type != "SHAPE" {
+			elemCount++
+		}
+	}
+
 	var elements []value.Value
+	if elemCount > 0 {
+		elements = make([]value.Value, elemCount)
+	}
 	var shape string
+	i := 0
 
 	for _, child := range node.Children {
 		if child.Type == "SHAPE" {
@@ -121,7 +159,8 @@ func (e *Evaluator) evalList(node *syntax.Node, env *value.Env) value.Value {
 			if shouldHalt(val) {
 				return val
 			}
-			elements = append(elements, val)
+			elements[i] = val
+			i++
 		}
 	}
 

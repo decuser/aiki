@@ -131,4 +131,195 @@ mode for random-access writes; :read_write does not truncate an existing file.
 Returns true on a complete write or [@error, :io, msg] on failure.
 
 write_at(file, offset, bytes)
+===
+stat
+@unchecked
+Returns filesystem metadata as [@stat, size, modified_ms, is_dir]. size is in
+bytes, modified_ms is milliseconds since the Unix epoch, and is_dir is a
+boolean. Returns [@error, :io, msg] when metadata cannot be read.
 
+stat(path)
+===
+rename
+@unchecked
+Renames or moves a filesystem object within the capabilities of the host
+filesystem. Returns true on success or [@error, :io, msg].
+
+rename(old_path, new_path)
+===
+mkdir
+@unchecked
+Creates one directory. Its parent must already exist. Returns true on success
+or [@error, :io, msg].
+
+mkdir(path)
+===
+mkdir_all
+@unchecked
+Creates a directory and any missing parent directories. Returns true on
+success or [@error, :io, msg].
+
+mkdir_all(path)
+===
+remove_all
+@unchecked
+Recursively removes path and anything beneath it. Returns true on success or
+[@error, :io, msg]. Use deliberately: this operation can remove a directory
+tree.
+
+remove_all(path)
+===
+temp
+@unchecked
+Creates a new empty temporary file using the host temporary-file facility,
+closes it, and returns its path as a string. Returns [@error, :io, msg] on
+failure.
+
+temp()
+===
+temp_dir
+@unchecked
+Creates a new temporary directory using the host temporary-directory facility
+and returns its path as a string. Returns [@error, :io, msg] on failure.
+
+temp_dir()
+===
+copy
+@unchecked
+Copies the bytes of src to dst, creating or replacing dst. Returns true on
+success or [@error, :io, msg].
+
+copy(src, dst)
+===
+size
+@unchecked
+Returns the filesystem-reported size of path in bytes, or [@error, :io, msg].
+
+size(path)
+
+===
+walk
+@unchecked
+Returns path and its descendants. Relative input produces paths relative to the
+runtime working directory; absolute input produces absolute paths. Directory
+symlinks are not followed.
+
+walk(path)
+===
+symlink
+@unchecked
+Creates link_path pointing to target. A relative target is preserved exactly and
+is interpreted by the host relative to the link's directory. Requires the
+:symlink capability.
+
+symlink(target, link_path)
+===
+read_link
+@unchecked
+Returns the stored target of a symbolic link. Requires :symlink.
+
+read_link(path)
+===
+permissions
+@unchecked
+Returns permission bits using the portable permission vocabulary exposed by the
+current substrate. The Go substrate reports os.FileMode.Perm bits. Requires
+:permissions.
+
+permissions(path)
+===
+chmod
+@unchecked
+Requests permission bits in the range 0..0777. The substrate maps those bits to
+the host permission model and reports ordinary Aiki I/O errors when the host
+cannot perform the request. Requires :permissions.
+
+chmod(path, mode)
+===
+read_all
+Reads the entire file at path as text, closes the file, and returns the string.
+Returns a shaped :io error if open, read, or close fails.
+
+read_all(path)
+
+let p = temp()
+write_all(p, "alpha\nbeta")    # true
+read_all(p)    # "alpha\nbeta"
+delete(p)    # true
+===
+write_all
+Creates or replaces path with text, closes the file, and returns true. Returns a
+shaped :io error if open, write, or close fails.
+
+write_all(path, text)
+
+let p = temp()
+write_all(p, "replacement")    # true
+read_all(p)    # "replacement"
+delete(p)    # true
+===
+read_all_bytes
+Reads the entire file at path as bytes, closes the file, and returns the bytes
+value. Returns a shaped :io error if open, read, or close fails.
+
+read_all_bytes(path)
+
+let bytes = import("bytes/ffi")
+let p = temp()
+write_all_bytes(p, bytes.str_to_bytes("ABC"))    # true
+bytes.bytes_to_str(read_all_bytes(p))    # "ABC"
+delete(p)    # true
+===
+write_all_bytes
+Creates or replaces path with bytes, closes the file, and returns true. Returns
+a shaped :io error if open, write, or close fails.
+
+write_all_bytes(path, bytes)
+
+let bytes = import("bytes/ffi")
+let p = temp()
+write_all_bytes(p, bytes.str_to_bytes("XYZ"))    # true
+bytes.bytes_to_str(read_all_bytes(p))    # "XYZ"
+delete(p)    # true
+===
+
+lock
+Acquires an exclusive interprocess lock associated with path, waiting until it
+is available. Returns an opaque runtime-owned lock token.
+
+lock(path)
+
+@unchecked
+let file = import("file")
+let p = file.temp()
+let l = file.lock(p)
+file.unlock(l)
+file.delete(p)
+===
+try_lock
+Attempts an exclusive interprocess lock without waiting. Returns an opaque lock
+token when acquired, false when the lock is held elsewhere, or a shaped :lock
+error.
+
+try_lock(path)
+
+@unchecked
+let file = import("file")
+let p = file.temp()
+let l = file.try_lock(p)
+file.unlock(l)
+file.delete(p)
+===
+unlock
+Releases a lock returned by lock or try_lock. Outstanding locks are released
+automatically during runtime teardown.
+
+unlock(lock)
+
+@unchecked
+let file = import("file")
+let p = file.temp()
+let l = file.lock(p)
+file.unlock(l)
+file.delete(p)
+===

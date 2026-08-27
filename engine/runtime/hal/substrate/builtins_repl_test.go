@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"aiki/engine/runtime/hal"
+	"aiki/engine/runtime/modules"
 	"aiki/engine/syntax"
 	"aiki/engine/syntax/grammar"
 )
@@ -26,29 +27,23 @@ func TestStripDocMarkersLeavesOrdinaryAtLines(t *testing.T) {
 }
 
 func TestModuleHelpCarriesPreamble(t *testing.T) {
-	mh := &ModuleHelp{Preamble: `use("turtle/simple")`}
+	mh := &modules.ModuleHelp{Preamble: `use("turtle/simple")`}
 	if got, want := mh.Preamble, `use("turtle/simple")`; got != want {
 		t.Fatalf("ModuleHelp.Preamble = %q, want %q", got, want)
 	}
 }
 
 func TestOutputHelpUsesPagerHook(t *testing.T) {
-	oldStdout := Stdout
-	oldPageOutput := PageOutput
-	defer func() {
-		Stdout = oldStdout
-		PageOutput = oldPageOutput
-	}()
-
 	var out bytes.Buffer
-	Stdout = &out
+	rt := NewGoRuntime()
+	rt.SetIO(nil, &out)
 	var got string
-	PageOutput = func(text string) bool {
+	rt.SetPageOutput(func(text string) bool {
 		got = text
 		return true
-	}
+	})
 
-	outputHelp("long help\n")
+	rt.outputHelp("long help\n")
 	if got != "long help\n" {
 		t.Fatalf("pager got %q", got)
 	}
@@ -58,31 +53,18 @@ func TestOutputHelpUsesPagerHook(t *testing.T) {
 }
 
 func TestOutputHelpFallsBackToStdout(t *testing.T) {
-	oldStdout := Stdout
-	oldPageOutput := PageOutput
-	defer func() {
-		Stdout = oldStdout
-		PageOutput = oldPageOutput
-	}()
-
 	var out bytes.Buffer
-	Stdout = &out
-	PageOutput = func(string) bool { return false }
+	rt := NewGoRuntime()
+	rt.SetIO(nil, &out)
+	rt.SetPageOutput(func(string) bool { return false })
 
-	outputHelp("short help\n")
+	rt.outputHelp("short help\n")
 	if got, want := out.String(), "short help\n"; got != want {
 		t.Fatalf("Stdout = %q, want %q", got, want)
 	}
 }
 
 func TestGrammarNewlineHelpUsesDeclaredMetadata(t *testing.T) {
-	oldStdout := Stdout
-	oldPageOutput := PageOutput
-	defer func() {
-		Stdout = oldStdout
-		PageOutput = oldPageOutput
-	}()
-
 	g, err := grammar.Load("grammar.ebnfx", syntax.EbnfxSource, "grammar.help", syntax.HelpSource)
 	if err != nil {
 		t.Fatal(err)
@@ -92,11 +74,12 @@ func TestGrammarNewlineHelpUsesDeclaredMetadata(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	Stdout = &out
-	PageOutput = func(string) bool { return false }
+	rt := NewGoRuntime()
+	rt.SetIO(nil, &out)
+	rt.SetPageOutput(func(string) bool { return false })
 
 	ctx := &hal.EvalContext{Grammar: g}
-	showHelp("newline", ctx)
+	rt.showHelp("newline", ctx)
 
 	want := "newline\n  " + g.Newline.Meta.Help + "\n"
 	if got := out.String(); got != want {

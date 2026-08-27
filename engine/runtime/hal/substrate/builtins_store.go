@@ -8,10 +8,10 @@ import (
 
 func storeInteger(v value.Value, what string) (int64, *value.Fault) {
 	n, ok := v.(*value.Number)
-	if !ok || !n.Val.IsInt() || !n.Val.Num().IsInt64() {
+	if !ok || !n.IsInt() || !n.IsInt64() {
 		return 0, value.NewFault("%s must be an integer", what)
 	}
-	return n.Val.Num().Int64(), nil
+	return n.Int64Value(), nil
 }
 
 func halStoreNew(args []value.Value, ctx *hal.EvalContext) value.Value {
@@ -88,4 +88,26 @@ func halStoreLength(args []value.Value, ctx *hal.EvalContext) value.Value {
 		return value.NewFault("store.length: expected store, got %s", args[0].Type())
 	}
 	return value.NewNumber(int64(s.StoreLen()), 1)
+}
+
+func halStoreSnapshot(args []value.Value, ctx *hal.EvalContext) value.Value {
+	if len(args) < 1 || len(args) > 2 {
+		return value.NewFault("store.snapshot: want 1 or 2 arguments, got %d", len(args))
+	}
+	s, ok := args[0].(*value.Store)
+	if !ok {
+		return value.NewFault("store.snapshot: expected store, got %s", args[0].Type())
+	}
+	count := s.StoreLen()
+	if len(args) == 2 {
+		count64, fault := storeInteger(args[1], "store.snapshot: count")
+		if fault != nil {
+			return fault
+		}
+		if count64 < 0 || count64 > int64(count) {
+			return value.NewFault("store.snapshot: count %d out of bounds (length %d)", count64, count)
+		}
+		count = int(count64)
+	}
+	return &value.List{Elements: s.StoreSnapshot(count)}
 }
