@@ -10,9 +10,15 @@ status.
 ```text
 Gate 1  KD11-A completion          CLOSED
   Cut 9D documentation reconciliation  GATED
-Gate 2  V6 preparation             ACTIVE — Revised Cut 5 implementation complete; user gate pending
+Gate 2  V6 preparation             ACTIVE — P3 profiling GATED; UNIBUS optimized-realization Cuts 0-5 GATED, Cut 6 awaiting gate
 Gate 3  V6 bring-up                PLANNED
 ```
+
+Current Gate-2 performance follow-on is controlled by
+`proposals/active/pdp11-unibus-optimized-realization.md`. Cuts 0-1 are GATED. Cut 2 has implemented the first real optimized composition:
+UNIBUS transaction mechanics plus a registered core-memory endpoint over the
+neutral fixed-width transport. Cut 2 is awaiting the user gate; CPU/TM11/RK11
+have not migrated yet.
 
 The current gated machine baseline includes the reconstructed semantic UNIBUS,
 configurable core, KY11-D, power, KW11-L, KL11, KT11-D, RK11/RK05, TM11/TU10,

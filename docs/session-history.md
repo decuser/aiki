@@ -3465,3 +3465,286 @@ coverage; those additions require their own parity-first cut.
   short real-V6 `tmrk 0/100/1` workload before making any emulator performance
   change. Use self time and timed boundary/layer rollups to choose the next
   subsystem from evidence; do not presume KD11-A is the remaining bottleneck.
+
+## 2026-08-27 — P3 gated; UNIBUS optimized-realization Cut 0
+
+- User reports the authoritative `make validate` gate PASS for profiling P3. P3
+  is GATED. Its timed short real-V6 `tmrk 0 / 100 / 1` evidence is now accepted
+  diagnostic input for Experiment-005 performance architecture.
+- Cut 0 for the follow-on UNIBUS optimized-realization tranche is documentation
+  and investigation only. Re-read `ai/README.md` and authoritative
+  `engine/syntax/grammar.ebnfx`; Aiki infix evaluation remains strictly
+  left-to-right and `and`/`or` are lazy. No conventional precedence assumptions
+  are permitted in this work.
+- Source inspection confirms the hot-path defect is operational realization, not
+  separate A<17:00>/D<15:00> line objects. TM11 performs each character through
+  `begin -> service -> master_release -> slave_release`; `service` linearly
+  decodes fabric attachments and then linearly re-resolves a symbolic port; core
+  memory then pays general transition/invariant/effect/store mechanics.
+- DEC TM11 evidence confirms READ-to-memory DATOB and memory-to-WRITE DATI NPR
+  transfers are one byte at a time; successful completion advances MTCMA/MTBRC,
+  while NXM retains the failing address. The optimization may collapse host
+  ceremony but may not replace 512 architectural byte cycles with one fake bulk
+  transaction.
+- Current CPU optimization provides useful migration evidence but also exposes
+  accumulated caller-specific UNIBUS `fast_*` APIs. The target architecture is
+  one registered endpoint contract and one optimized bus realization; CPU,
+  TM11, and RK11 migrate to it and obsolete caller-specific bus helpers are then
+  removed.
+- Endpoint ABI decision: preserve the architectural cycle surface
+  `(cycle, address18, data16) -> slave response/error`, with INIT separate.
+  Endpoint registration owns numeric range/order and optional optimized
+  capability. Topology is resolved when attachment topology changes, not by
+  symbolic scans on each transaction.
+- A packed UNIBUS line image is viable as one 64-bit host value. Aiki numbers are
+  exact and a 56-bit non-negative image remains in the current small-int64
+  representation, but the existing `machine/ffi` opaque payload is only 32 bits;
+  any provider wide carrier must therefore be explicit rather than truncating
+  the current opaque type.
+- Runtime inspection shows a Go provider can invoke arbitrary Aiki user
+  functions only by re-entering evaluator/context machinery. The hot transport
+  must therefore use admitted optimized capabilities directly and yield ordinary
+  endpoint requests to the Aiki wrapper rather than hiding evaluator callbacks
+  inside the provider loop.
+- Added active proposal `proposals/active/pdp11-unibus-optimized-realization.md`.
+  Serial cuts are: Cut 0 architecture; Cut 1 neutral wide-state/endpoint
+  transport; Cut 2 UNIBUS + core endpoint; Cut 3 KD11-A migration; Cut 4 TM11
+  NPR; Cut 5 RK11 NPR; Cut 6 endpoint/stepping cleanup and reconciliation.
+- No Experiment-005 executable behavior changed in Cut 0. Exact next action:
+  deliver the documentation-only Cut-0 overlay and stop for user architecture
+  acceptance. After acceptance, begin Cut 1 only.
+
+
+## 2026-08-27 — UNIBUS optimized-realization Cut 1 neutral transport foundation
+
+- User gated Cut 0 and sharpened the mechanism-first contract: preserve one
+  architectural byte/word transfer at a time, but do not reproduce historical
+  propagation delays or timing artifacts. CPU/UNIBUS may share one optimized
+  realization boundary; registered devices remain explicit state-machine
+  endpoints realized by Aiki, native, FFI, intrinsic, or hybrid mechanics.
+- Repository search confirms `machine/ffi` and the state-machine realization
+  family have no unrelated production consumers outside Experiment 005; the
+  remaining external references are profiling/gate harnesses for the same work.
+  These layers may therefore be simplified/replaced as 005 migrates rather than
+  protected by permanent compatibility machinery.
+- Cut 1 chooses provider-private `uint64` as the hot packed carrier. Ordinary
+  Aiki exact-number semantics are unchanged, and the existing 32-bit opaque
+  payload is not used as the steady-state transport representation.
+- Added neutral `engine/runtime/realization` transport mechanics. Registration
+  builds a dense numeric selector table once; each route word contains only an
+  endpoint id and precomputed endpoint-local offset. A combined realization may
+  include cycle/control bits in the selector so operation dispatch can also be
+  admitted at composition time rather than reconstructed inside a device.
+- Direct endpoint ABI is fixed-signature host data only:
+  `func(offset uint32, packet uint64) uint64`. The steady-state direct path does
+  not construct Aiki `value.Value`, `[]value.Value`, symbols, tagged event lists,
+  or evaluator context. An interpreted endpoint is represented by an explicit
+  yield containing the same packet plus already-resolved endpoint id/offset.
+- Registration rejects overlap. Endpoint zero is an admitted miss binding, so
+  no runtime symbolic missing-device lookup is required. The caller owns selector
+  width admission; the hot transfer does one route lookup, one binding lookup,
+  and either one direct call or one yield decision.
+- Focused Go-1.23 compatibility test (temporary off-authority `go.mod` version
+  only; repository restored immediately afterward) passes the new package. Direct
+  transfer allocation witness is 0 allocations/op. Three benchmark runs on this
+  host measured approximately 3.07, 3.06, and 3.23 ns/op, all 0 B/op and 0
+  allocs/op. At 82,944 TM11 byte cycles this transport overhead would be only a
+  few tenths of a millisecond, demonstrating that one-byte-at-a-time mechanism is
+  entirely compatible with practical host speed.
+- No PDP-11/UNIBUS/TM11/RK11 executable path has migrated yet. Exact next action:
+  gate Cut 1 with the user's authoritative `make validate`; after acceptance,
+  begin Cut 2 by composing real UNIBUS state and core memory onto this substrate,
+  preserving one transfer per architectural cycle and deleting superseded lookup
+  ceremony as it becomes unused.
+
+## 2026-08-27 — UNIBUS optimized-realization Cut 1 gated; Cut 2 bus + core
+
+- User reports authoritative `make validate` PASS for Cut 1. Cut 1 is GATED.
+- Cut 2 implements the first real PDP-11 optimized composition beneath ordinary
+  Aiki callable/value ceremony: provider-private UNIBUS transaction state plus a
+  registered core-memory endpoint over the neutral realization transport.
+- Runtime selector is `(cycle<1:0> << 18) | address<17:00>`. Core registers four
+  operation-specific handlers, so an admitted endpoint does not unpack a tagged
+  operation or branch over DATI/DATIP/DATO/DATOB on each transfer.
+- Implemented one packed 56-bit UNIBUS physical-line image containing the exact
+  modeled line groups from `unibus/signals.ai`: 18 address, 16 data, two control,
+  MSYN/SSYN, PA/PB, BR/BG4-7, NPR/NPG, SACK/BBSY, INTR/INIT, AC LO/DC LO.
+  DATIP master ownership remains separate operational state because it is not a
+  physical line.
+- Core realization binds directly to the same typed `[]uint16` backing used by
+  `store/ffi`. A focused witness proves there is no copy: writes through the bus
+  are immediately visible in the bound fixed-store backing and vice versa.
+- Preserved mechanism, not historical delays: every DATI/DATIP/DATO/DATOB is one
+  architectural transfer. Normal execution completes immediately. An explicit
+  trace request projects assert, slave-ack, master-release, and idle packed-line
+  snapshots without changing semantics or allocating an event graph.
+- Added rare control-plane transport unregistration so detach/reattach restores
+  the miss route without adding steady-state topology checks.
+- Focused Go-1.23 compatibility tests PASS for `engine/runtime/realization/...`;
+  the container cannot fetch the repository-required Go 1.24 toolchain, so the
+  user `make validate` remains authoritative.
+- Five-run composed `Bus -> core -> Bus` DATOB benchmark: 13.21-13.57 ns/op,
+  0 B/op, 0 allocs/op. 82,944 byte transfers therefore represent about 1.1 ms of
+  this host mechanic, demonstrating that byte-at-a-time UNIBUS transfer itself is
+  not the performance problem.
+- Existing bug/discrepancy found during parity inspection: full reference
+  `@begin` counts the transfer before a timeout, but old `unibus.fast_cycle` miss
+  handling calls `complete_timeout` without incrementing that cycle count. Cut 2
+  follows the reference state-machine contract. The old CPU-specific fast surface
+  is left untouched because Cut 3 is scheduled to migrate/delete it rather than
+  establish it as another authority.
+- Cut 2 stops before CPU, TM11, or RK11 migration. Exact next action after user
+  gate: Cut 3 moves KD11-A bus interaction onto this canonical transport and
+  removes superseded CPU-specific UNIBUS fast interfaces as their callers vanish.
+
+## 2026-08-27 — UNIBUS optimized-realization Cut 3 implementation complete; user gate pending
+
+- Cut 2 was user-gated with authoritative `make validate` PASS. Cut 3 then moved
+  the production KD11-A boundary onto the canonical optimized CPU+UNIBUS/core
+  realization rather than extending the former admitted-instruction/batch model.
+- User explicitly rejected instruction batching and partial native CPU admission
+  as permanent architecture. The optimized boundary now owns the complete
+  configured KD11-A processor. A 65,536-word opcode sweep stays inside the
+  realization; reserved/absent option encodings trap architecturally rather than
+  falling back to an interpreted CPU.
+- The direct CPU implements all eight addressing modes; word/byte double and
+  single operand families; branches, JMP/JSR/RTS/SOB/XOR/SWAB/MARK; condition
+  codes/SPL; MFPI/MTPI; HALT/WAIT/RTI/RTT/RESET/BPT/IOT/EMT/TRAP; admitted
+  KE11-E arithmetic; interrupt/power acceptance; WAIT wakeup; trace and trap
+  entry. KT11-D translation/protection and processor-internal MMU register
+  accesses also remain inside the realization.
+- One instruction is the commit boundary. There is no speculative
+  multi-instruction batch. Direct core is bound to the existing typed backing
+  store. Interpreted I/O-page accesses yield one fixed resolved request and
+  deterministically resume the same instruction. A one-instruction core journal
+  exists only across that interpreted-endpoint yield so replay cannot duplicate
+  an already performed direct write.
+- A replay defect was reproduced and corrected during Cut 3: the first draft
+  consumed a saved external response before every replayed bus cycle, causing a
+  repeated direct instruction fetch to consume the device response. Replay now
+  consumes a saved response only when cycle/address/data exactly match that
+  external request; direct cycles before it execute normally. A traced `INC`
+  regression also proves a direct core write appears exactly once across two
+  interpreted trap-stack yields.
+- `machine.cpu_run` and instruction-step now enter the combined realization.
+  The physical I/O page is registered once as interpreted until later device
+  cuts migrate hot endpoints. Reference UNIBUS/core state is synchronized into
+  the realization once before a native pump and projected back once afterward,
+  preserving supervisor diagnostics and monitor-visible state without adding
+  per-transfer Aiki ceremony. CPU control and KT11-D state use the same
+  run-boundary synchronization model.
+- Historical DEC timing remains metadata only and never delays host execution.
+  The existing Appendix-C timing relation was transcribed into provider-private
+  fixed-width mechanics for defined timings, including KT11-D per-cycle
+  accounting. Missing historical timing no longer makes CPU execution fail; it
+  contributes zero virtual-time advancement instead.
+- Local compatible-toolchain evidence: `engine/runtime/realization/...` PASS;
+  all 65,536 opcode words remain within the realization; single `INC R1` with a
+  real DATI fetch and final timing/accounting metadata measures roughly 91-93
+  ns/instruction with zero allocation; a 1024-instruction native run is the same
+  per instruction.
+  Full HAL/package validation cannot run in this container because Go 1.24 and
+  uncached third-party modules are unavailable; user `make validate` is the
+  authoritative Cut-3 gate.
+- Exact next action: package the non-cumulative Cut-3 overlay relative to gated
+  Cut 2 and run user `make validate`. If it passes, Cut 3 is GATED and Cut 4
+  migrates TM11 NPR byte cycles onto the same registered transport without
+  changing one-byte-per-cycle semantics.
+
+
+## 2026-08-28 — UNIBUS optimized-realization Cut 4 implementation complete; user gate pending
+
+- Cut 3 was user-gated with authoritative `make validate` PASS. Cut 4 migrated
+  TM11 NPR READ/WRITE/WRITE-extended traffic onto the canonical registered
+  UNIBUS realization.
+- Transfer granularity did not change. One tape byte remains one architectural
+  DATI/DATOB bus cycle. The optimization removes evaluator/wrapper ceremony by
+  running the byte loop inside a provider-private TM11 NPR state machine.
+- Controller/media semantics remain in the Aiki TM11 component. The optimized
+  transfer returns the number of successful cycles; TM11 advances its 18-bit
+  MTCMA address and 16-bit MTBRC by exactly that count. A differential witness
+  proves compact `advance_transfers` equals repeated reference
+  `advance_transfer` progression.
+- Interpreted bus endpoints are supported through exact yield/resume of the
+  pending cycle. Core traffic is direct. The old production `_tm_cycle`,
+  `_tm_dma_read_byte`, and `_tm_dma_write_byte` machinery was removed after the
+  migration; the reference TM11 `complete` path remains as the semantic oracle.
+- Focused Aiki evidence: all TM11 files 323/323 PASS; UNIBUS plus machine
+  configuration 138/138 PASS. Provider realization package tests PASS under the
+  local Go-1.23 compatibility copy.
+- Native 512-byte tape-to-core benchmark: 8.27-8.55 us per record, 0 B/op,
+  0 allocs/op, preserving 512 separate DATOB cycles.
+- Real-V6 short `tmrk 0 / 100 / 1` remains exact: one RK write, 512 output bytes,
+  tape-record count 163. Unprofiled wall time: 17.04 s in the container.
+- P3-comparable timed profile improved from 90.829 s and 77,170,273 calls to
+  21.099 s and 9,454,059 calls. `complete -> _read` (~34.6 s in P3) is replaced
+  by `complete_npr -> _read_npr` (~70.9 ms); all 162 TM provider NPR calls total
+  ~2.33 ms. This confirms the measured per-byte UNIBUS seam has been removed.
+- Exact next action after user gate: Cut 5 migrates RK11 NPR word traffic onto
+  the same transport, with no RK-specific bus path.
+
+
+## 2026-08-28 — UNIBUS optimized-realization Cut 5 implementation complete; user gate pending
+
+- User authoritative `make validate` passed for Cut 4; Cut 4 is GATED.
+- Cut 5 migrates RK11 READ/WRITE/WRITE CHECK NPR word traffic onto the same
+  registered UNIBUS realization used by CPU/core and TM11. Transfer granularity
+  remains one word per DATI/DATO cycle; no sector-sized memory shortcut exists.
+- The hybrid boundary is sector-oriented only to avoid evaluator crossings. Aiki
+  RK11 still owns drive/media selection, sector advancement, write lock, WCE
+  policy, media writes, completion, and interrupts. READ CHECK remains media-only.
+- Existing reference `_transfer` revealed a mechanistic NXM bookkeeping defect:
+  transfer registers were only materialized at sector boundaries. DEC states RKWC
+  increments after each word and RKBA by two after each transfer. The optimized
+  path now reports progress after every successful word. A new ordinary-32K-core
+  witness starts at 0177776 for two words: word one commits, RKWC/RKBA/MEX advance,
+  and word two at 0200000 raises NXM.
+- Native 256-word disk-to-core benchmark is ~4.44 us/span, 0 B/op, 0 allocs/op,
+  while executing 256 separate DATO cycles.
+- Focused Aiki evidence: RK11 123/123 PASS; RK11 + TM11 + UNIBUS + machine
+  configuration 584/584 PASS. Dead production `machine._rk_cycle` was removed.
+- Real-V6 `tmrk 0 / 100 / 1` remains exact: one RK write, 512 output bytes, tape
+  record count 163. Unprofiled wall time improved from Cut-4 17.04 s to 15.88 s.
+  Timed profile improved from 21.099 s to 17.544 s.
+- The measured RK hot seam fell from `complete -> _transfer` ~176.9 ms and 256
+  `_rk_cycle` calls ~117.3 ms to `complete_npr -> _transfer_npr` ~2.09 ms. The
+  remaining end-to-end cost is outside RK NPR word transport.
+- Exact next action after user gate: Cut 6 endpoint generality, stepping/observer
+  reconciliation, removal of superseded transport scaffolding, and final P3-style
+  performance attribution.
+
+
+## 2026-08-28 — UNIBUS optimized-realization Cut 6 ACTIVE
+
+- User authoritative `make validate` passed for Cut 5; Cut 5 is GATED.
+- Cut 6 is the final reconciliation cut: certify an ordinary interpreted endpoint
+  through the canonical registered transport, reconcile observer/stepping state,
+  remove the superseded CPU-fast/batch-era transport surfaces, and run final
+  P3-style attribution.
+- Initial inventory confirms production CPU/core, TM11 NPR, and RK11 NPR no
+  longer use the old Aiki `fast_*`/compact-batch UNIBUS interfaces. Those remain
+  only in the historical reference `processor.run` acceleration, core attachment
+  construction, and old implementation-specific witnesses. Cut 6 will remove
+  them rather than leave two operational mechanics in the tree.
+
+
+## 2026-08-28 — UNIBUS optimized-realization Cut 6 implementation complete; user gate pending
+
+- Cut 5 passed authoritative `make validate` and is GATED. Cut 6 certified the
+  ordinary interpreted endpoint contract with KL11, reconciled packed-line
+  stepping/observer state, and removed the superseded CPU-fast/batch transport
+  layer rather than leaving it beside the canonical realization.
+- Deleted the historical production acceleration files `kd11_a/intrinsic_fast.ai`,
+  `kd11_a/intrinsic_program.ai`, and `kd11_a/managed_intrinsic_fast.ai`, plus the
+  compact-batch-only UNIBUS/KT11 witnesses. Reference CPU `run` is now an explicit
+  semantic instruction loop only.
+- Removed Aiki UNIBUS fast/batch attachments, macro cycles, raw-store bindings,
+  compact transaction summaries, and matching core-memory admitted/batch APIs.
+  Reference UNIBUS service now resolves the functional port in one range scan.
+- Final short real-V6 witness is exact: 1 RK write, 512 bytes, tape record 163.
+  Unprofiled host time 13.62 s; timed profile 14.815 s, 9,198,630 calls. Remaining
+  dominant cost is interpreted TM11 status/register bit construction and guest
+  programmed-I/O polling, not CPU/core/TM/RK data movement.
+- Exact next action: run authoritative user `make validate`. If it passes, Cut 6
+  and the optimized-UNIBUS tranche are GATED; any further controller/polling
+  optimization should be proposed as a separate tranche from this evidence.
