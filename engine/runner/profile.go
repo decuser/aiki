@@ -26,6 +26,7 @@ type ProfileOptions struct {
 	TraceFile        string
 	ProfileLabels    bool
 	Depth            int // 0 = flat; >0 = capture direct edges for graph analysis
+	Timing           bool
 	AllocationTarget string
 }
 
@@ -90,7 +91,10 @@ func RunProfileDetailed(filename string, opts ProfileOptions) (ProfileRun, error
 	}
 
 	probe := evaluator.NewProfileProbe(opts.Attributed)
-	if opts.Depth > 0 {
+	if opts.Timing {
+		depth := observe.DepthEdges
+		probe = evaluator.NewTimedProfileProbeWithDepth(opts.Attributed, depth)
+	} else if opts.Depth > 0 {
 		probe = evaluator.NewProfileProbeWithDepth(opts.Attributed, observe.DepthEdges)
 	}
 	if opts.AllocationTarget != "" {
@@ -127,6 +131,7 @@ func RunProfileDetailed(filename string, opts ProfileOptions) (ProfileRun, error
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	started := time.Now()
+	stopRootTiming := probe.BeginRootTiming(userEnv, filename)
 	var result value.Value
 	rt.WithProfileLabels(engine.ProfileLabels{
 		Layer:    "semantic",
@@ -135,10 +140,12 @@ func RunProfileDetailed(filename string, opts ProfileOptions) (ProfileRun, error
 	}, engine.ProfileLabels{}, func() {
 		result = ev.Eval(ast, userEnv)
 	})
+	stopRootTiming()
 	out.Substrate.Elapsed = time.Since(started)
 	runtime.ReadMemStats(&after)
 
 	out.Semantic = probe.Measurement()
+	out.Semantic.HostElapsedNS = out.Substrate.Elapsed.Nanoseconds()
 	if err := writeRuntimeProfile("allocs", opts.AllocsProfile); err != nil {
 		return out, err
 	}

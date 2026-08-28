@@ -3408,3 +3408,60 @@ coverage; those additions require their own parity-first cut.
 - New parity: CLR 8/8, branch matrix/signed displacement 116/116, MOV memory-to-memory 8/8. Combined P2 + existing managed/transactional focused CPU evidence: 235/235 PASS with `aiki-29`.
 - Exact V6 standalone hot-loop witnesses in canonical 256-instruction pumps: 72,960-instruction clear loop 3.72 s without KW11-L / 3.80 s with KW11-L; relocation loop warmed runs roughly 4.2-5.0 s with or without KW11-L. This confirms the clock pulse no longer materially fragments host execution for these loops.
 - Programmed-I/O/device regressions remain clean, including VT52 108/108 for the remaining suite, all PC11 focused files, all RK11 focused files, and all TM11 focused files including topology 42/42. P2 stops at this instruction-family boundary and awaits the operator `make validate` gate.
+
+## 2026-08-27 — Profiling P3 host-time attribution
+
+- User selected the real V6 `tmrk` workloads as the next profiling target after
+  count-only profiles showed 77,170,273 Aiki calls for `tmrk 0/100/1` and
+  2,382,106,136 calls for `tmrk 1/101/3999`; the long workload took roughly
+  50+ host minutes. User explicitly required time attribution inside the
+  profiling network, not merely one whole-run wall-clock number.
+- P3 is a profiling-only cut. No Experiment-005 CPU, machine, UNIBUS, TM11,
+  RK11, KL11, VT52, scheduler, or emulator behavior changes.
+- Implemented optional profiling-network host timing. Existing direct edges
+  remain the sole call-count authority; timing adds inclusive/self nanosecond
+  measures to the same caller->callee identity without incrementing calls.
+- Timing uses an explicit dynamic stack carried with evaluation state rather
+  than a global/goroutine-ID stack. Synchronous nested calls subtract from
+  caller self time. Tail-call reuse ends the predecessor span and starts the
+  successor as a sibling segment. Isolated/spawned execution forks an
+  independent timing stack so concurrent wall time is not subtracted as
+  synchronous child work.
+- Added CLI `aiki profile -time ...`; timing implies direct-edge capture when
+  depth is otherwise zero. Reports include whole measured elapsed, top timed
+  nodes, top timed caller->callee edges, true timed boundary crossings, and
+  file/module/layer/boundary timing rollups.
+- Added `profile.timed(function)` returning
+  `[counts, elapsed_ns, timing_rows]`; each row is
+  `[caller, callee, calls, inclusive_ns, self_ns, average_ns, file, module,
+  layer, boundary]`. This permits the `tmrk` harness to keep bootstrap/setup
+  outside the measured interval while retaining host-time attribution.
+- Timing remains opt-in. Existing `profile.counts` was smoke-tested with the
+  supplied `aiki13` binary and remains unchanged. All modified Aiki sources are
+  formatter-clean under `aiki13`; treecheck passes (1261 files, 1213
+  structurally justified, 93 explicitly allowed).
+- Assistant Go 1.24 execution is unavailable and network downloads are blocked.
+  Using an off-tree Go-1.23 compatibility modfile plus stubs for the two external
+  substrate packages, `engine/observe`, `engine/semantics/value`,
+  `engine/semantics/evaluator`, and `engine/runner` tests pass; focused substrate
+  profiling/apply/timed tests pass; the modified substrate/runner/profile CLI
+  type-check. The full substrate suite is not claimed because the file-lock stub
+  intentionally cannot satisfy real lock-exclusion tests.
+- Timing semantics were exercised directly: a 60,001-call tail-recursion witness
+  reports 60,001 `sum_to` segments with self equal to inclusive, while `<main>`
+  inclusive covers the complete run and self excludes the tail chain. A
+  primitive witness reports a timed `function -> runtime` boundary crossing.
+- Audited intrinsic `apply(fn, args)` separately: its manually-created call
+  environment now inherits the active timing stack, so nested calls inside an
+  applied function are subtracted from the applied function's self time rather
+  than being misattributed to it. A focused regression covers this path.
+- Diagnostic overhead is explicitly nonzero. Six alternating 60,001-call
+  tail-recursion runs in the assistant environment measured untimed intervals
+  of approximately 129-149 ms and timed intervals of approximately 145-194 ms;
+  median overhead was roughly 15% but noisy. Timing is therefore diagnostic,
+  not the default profiling mode.
+- P3 implementation is complete and stops for the user authoritative
+  `make validate`. If it passes, mark P3 GATED and run timed attribution on the
+  short real-V6 `tmrk 0/100/1` workload before making any emulator performance
+  change. Use self time and timed boundary/layer rollups to choose the next
+  subsystem from evidence; do not presume KD11-A is the remaining bottleneck.

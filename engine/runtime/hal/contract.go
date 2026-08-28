@@ -60,7 +60,9 @@ type EvalContext struct {
 	ProfileCursor         observe.Cursor
 	ProfileCall           func(fn value.Value, caller observe.Cursor) observe.Cursor
 	ProfileAllocationCall func(caller, callee observe.Cursor, call func() value.Value) value.Value
+	ProfileTiming         *observe.TimingStack
 	Measure               func(fn value.Value, args []value.Value, attributed bool) (value.Value, engine.SemanticMeasurement)
+	MeasureTimed          func(fn value.Value, args []value.Value, attributed bool) (value.Value, engine.SemanticMeasurement)
 	Labels                engine.ProfileLabels
 	WithProfileLabels     func(labels engine.ProfileLabels, restore engine.ProfileLabels, fn func())
 	AsyncFault            <-chan *value.Fault

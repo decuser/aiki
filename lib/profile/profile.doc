@@ -23,6 +23,26 @@ measure(function)
 let work = () { return 1 + 2 }
 profile.measure(work)[0][0]    # [:arithmetic, 1]
 ===
+timed
+Measures one zero-argument computation with profiling-network host-time
+attribution. Setup before timed is outside the measurement. The result is
+[counts, elapsed_ns, timing_rows]. Each timing row is:
+
+[caller, callee, calls, inclusive_ns, self_ns, average_ns,
+ file, module, layer, boundary]
+
+Rows are ordered by descending self time. Inclusive time contains nested calls;
+self time subtracts synchronous nested calls and is the useful additive view for
+a single-threaded workload. Timing is opt-in because reading the host clock at
+call boundaries adds measurement overhead.
+
+timed(function)
+
+let work = () { return 1 + 2 }
+let result = profile.timed(work)
+result[0][0]    # [:arithmetic, 1]
+result[1] > 0   # elapsed host nanoseconds
+===
 experiment
 Measures function(size) and returns [size, counts]. If size is a list, each
 supplied value is measured independently and a list of results is returned.

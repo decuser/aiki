@@ -94,6 +94,7 @@ let hal_bindings = () {
 		["_canvas_alive", _canvas_alive],
 		["_profile_counts", _profile_counts],
 		["_profile_measure", _profile_measure],
+		["_profile_timed", _profile_timed],
 		["_profile_experiment", _profile_experiment],
 		["_test_equal", _test_equal],
 		["_test_not_equal", _test_not_equal],

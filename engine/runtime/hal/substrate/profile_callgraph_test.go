@@ -2,6 +2,7 @@ package substrate
 
 import (
 	"testing"
+	"time"
 
 	"aiki/engine/observe"
 	"aiki/engine/runtime/hal"
@@ -82,5 +83,59 @@ func TestApplyUsesTargetedAllocationCallbackOnObservedTargetEdge(t *testing.T) {
 	}
 	if target.seen != targetID {
 		t.Fatalf("target cursor = %d, want %d", target.seen, targetID)
+	}
+}
+
+func TestApplyTimingUsesObservedTargetEdgeAndNestedSelfAccounting(t *testing.T) {
+	registry := observe.NewNodeRegistry()
+	schema := observe.NewObservationSchema()
+	network := observe.NewNetwork(registry, schema, observe.NetworkConfig{Depth: observe.DepthEdges, EdgeCapacity: 8, Timing: true})
+	applyID := registry.Register(observe.NodeSpec{Identity: observe.NodeIdentity{Kind: observe.NodePrimitive, Authority: "test", Name: "_apply"}, Boundary: "intrinsic"})
+	targetID := registry.Register(observe.NodeSpec{Identity: observe.NodeIdentity{Kind: observe.NodePrimitive, Authority: "test", Name: "target"}, Boundary: "runtime"})
+	caller := network.Cursor(applyID)
+	target := &profileContextTarget{}
+	stack := network.NewTimingStack()
+	stack.Push(0, applyID)
+	ctx := &hal.EvalContext{
+		ProfileCursor: caller,
+		ProfileTiming: stack,
+		ProfileCall: func(fn value.Value, c observe.Cursor) observe.Cursor {
+			if fn != target {
+				t.Fatalf("unexpected target %v", fn)
+			}
+			return c.Call(targetID)
+		},
+	}
+	start := time.Now()
+	result := halApply([]value.Value{target, &value.List{}}, ctx)
+	if value.IsFault(result) {
+		t.Fatalf("halApply: %s", result.Inspect())
+	}
+	if time.Since(start) < 0 {
+		t.Fatal("clock moved backwards")
+	}
+	stack.Pop()
+	snap := network.Snapshot()
+	rows := observe.TimingRows(observe.GraphMeasurement{Nodes: registry.Nodes(), Edges: snap.Edges, Timings: snap.Timings})
+	if len(rows) != 2 {
+		t.Fatalf("timing rows=%d want 2", len(rows))
+	}
+	var applyRow, targetRow observe.TimingRow
+	for _, row := range rows {
+		switch row.CalleeID {
+		case applyID:
+			applyRow = row
+		case targetID:
+			targetRow = row
+		}
+	}
+	if targetRow.InclusiveNS <= 0 {
+		t.Fatalf("target inclusive=%d", targetRow.InclusiveNS)
+	}
+	if applyRow.InclusiveNS < targetRow.InclusiveNS {
+		t.Fatalf("apply inclusive=%d target=%d", applyRow.InclusiveNS, targetRow.InclusiveNS)
+	}
+	if applyRow.SelfNS > applyRow.InclusiveNS {
+		t.Fatalf("apply self=%d inclusive=%d", applyRow.SelfNS, applyRow.InclusiveNS)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"aiki/engine"
 	"aiki/engine/observe"
@@ -16,6 +17,7 @@ func Run(args []string) int {
 	fs := flag.NewFlagSet("profile", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	countsOnly := fs.Bool("counts", false, "show semantic totals without source-site attribution")
+	timing := fs.Bool("time", false, "attribute inclusive/self host time to profiling-network calls")
 	cpuPath := fs.String("cpu", "", "write a correlated Go CPU profile")
 	allocsPath := fs.String("allocs", "", "write a Go allocation profile (pprof labels do not apply)")
 	allocTarget := fs.String("alloc-target", "", "attribute allocator deltas to calls of one primitive (requires -depth 1+)")
@@ -29,7 +31,7 @@ func Run(args []string) int {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: aiki profile [-counts] [-depth 0|N|full] [-callers name] [-from name] [-hops N] [-alloc-target primitive] [-cpu file] [-allocs file] [-trace file] file.ai")
+		fmt.Fprintln(os.Stderr, "usage: aiki profile [-counts] [-time] [-depth 0|N|full] [-callers name] [-from name] [-hops N] [-alloc-target primitive] [-cpu file] [-allocs file] [-trace file] file.ai")
 		return 2
 	}
 	depth, full, err := parseDepth(*depthText)
@@ -37,11 +39,15 @@ func Run(args []string) int {
 		fmt.Fprintln(os.Stderr, "profile:", err)
 		return 2
 	}
-	if (*callers != "" || *from != "") && depth == 0 {
+	effectiveDepth := depth
+	if *timing && effectiveDepth == 0 {
+		effectiveDepth = 1
+	}
+	if (*callers != "" || *from != "") && effectiveDepth == 0 {
 		fmt.Fprintln(os.Stderr, "profile: -callers and -from require -depth 1 or greater")
 		return 2
 	}
-	if *allocTarget != "" && depth == 0 {
+	if *allocTarget != "" && effectiveDepth == 0 {
 		fmt.Fprintln(os.Stderr, "profile: -alloc-target requires -depth 1 or greater")
 		return 2
 	}
@@ -54,7 +60,8 @@ func Run(args []string) int {
 		CPUProfile:       *cpuPath,
 		AllocsProfile:    *allocsPath,
 		TraceFile:        *tracePath,
-		Depth:            depth,
+		Depth:            effectiveDepth,
+		Timing:           *timing,
 		AllocationTarget: *allocTarget,
 	})
 	if err != nil {
@@ -63,8 +70,11 @@ func Run(args []string) int {
 	}
 	printMeasurement(run.Semantic, !*countsOnly)
 	printSubstrate(run.Substrate)
-	if depth > 0 {
+	if effectiveDepth > 0 {
 		printGraph(run.Semantic.Graph, *top)
+		if *timing {
+			printTiming(run.Semantic.Graph, run.Semantic.HostElapsedNS, *top)
+		}
 		if *allocTarget != "" {
 			printAllocations(run.Semantic.Graph, *allocTarget, *top)
 		}
@@ -346,6 +356,77 @@ func printTraversal(g observe.GraphMeasurement, query string, hops int) {
 	}
 	for _, row := range rows {
 		fmt.Printf("  %-24s -> %-24s %d\n", observe.NodeDisplayName(row.Caller), observe.NodeDisplayName(row.Callee), row.Count)
+	}
+}
+
+func printTiming(g observe.GraphMeasurement, elapsedNS int64, top int) {
+	rows := observe.TimingRows(g)
+	fmt.Println("\nHost-time attribution")
+	fmt.Printf("  %-16s %s\n", "elapsed", time.Duration(elapsedNS))
+	fmt.Printf("  %-16s %d\n", "timed_edges", len(rows))
+	fmt.Printf("  %-16s %d\n", "timing_overflow", g.TimingOverflow)
+	if len(rows) == 0 {
+		fmt.Println("  <no timed calls>")
+		return
+	}
+	nodes := observe.NodeTimingRows(g)
+	fmt.Println("\nTop timed nodes (by self time)")
+	if len(nodes) > top {
+		nodes = nodes[:top]
+	}
+	for _, row := range nodes {
+		avg := time.Duration(0)
+		if row.Count > 0 {
+			avg = time.Duration(row.InclusiveNS / row.Count)
+		}
+		fmt.Printf("  %-32s calls %-9d self %-11s incl %-11s avg %s%s\n",
+			observe.NodeDisplayName(row.Node), row.Count, time.Duration(row.SelfNS), time.Duration(row.InclusiveNS), avg, nodeSuffix(row.Node))
+	}
+
+	fmt.Println("\nTop timed caller -> callee (by self time)")
+	if len(rows) > top {
+		rows = rows[:top]
+	}
+	for _, row := range rows {
+		caller := "<measurement>"
+		if row.CallerID != 0 {
+			caller = observe.NodeDisplayName(row.Caller)
+		}
+		callee := observe.NodeDisplayName(row.Callee)
+		avg := time.Duration(0)
+		if row.Count > 0 {
+			avg = time.Duration(row.InclusiveNS / row.Count)
+		}
+		fmt.Printf("  %-22s -> %-22s calls %-9d self %-11s incl %-11s avg %s\n",
+			caller, callee, row.Count, time.Duration(row.SelfNS), time.Duration(row.InclusiveNS), avg)
+	}
+	if crossings := observe.BoundaryCrossingTimings(g); len(crossings) > 0 {
+		fmt.Println("\nTimed boundary crossings")
+		if len(crossings) > top {
+			crossings = crossings[:top]
+		}
+		for _, row := range crossings {
+			fmt.Printf("  %-14s -> %-14s calls %-9d self %-11s incl %s\n",
+				row.From, row.To, row.Calls, time.Duration(row.SelfNS), time.Duration(row.InclusiveNS))
+		}
+	}
+	printTimingRollup("File timing rollup", observe.FileTimingRollup(g), top)
+	printTimingRollup("Module/library timing rollup", observe.ModuleTimingRollup(g), top)
+	printTimingRollup("Layer timing rollup", observe.LayerTimingRollup(g), top)
+	printTimingRollup("Boundary timing rollup", observe.BoundaryTimingRollup(g), top)
+}
+
+func printTimingRollup(title string, rows []observe.TimingRollup, top int) {
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Printf("\n%s\n", title)
+	if len(rows) > top {
+		rows = rows[:top]
+	}
+	for _, row := range rows {
+		fmt.Printf("  %-40s self %-11s incl %-11s calls %-9d (%d nodes)\n",
+			row.Name, time.Duration(row.SelfNS), time.Duration(row.InclusiveNS), row.Calls, row.Nodes)
 	}
 }
 

@@ -65,6 +65,23 @@ run("measure retains source attribution", () {
 })
 
 
+run("timed returns elapsed host time and call timing rows", () {
+	let child = () {
+		1 + 2
+	}
+	let work = () {
+		child()
+	}
+	let measured = profile.timed(work)
+	equal(measured[0][0], [:arithmetic, 1])
+	is_true(measured[1] > 0)
+	is_true(length(measured[2]) >= 2)
+	# Rows are [caller, callee, calls, inclusive_ns, self_ns, average_ns, ...].
+	is_true(measured[2][0][3] > 0)
+	is_true(measured[2][0][4] >= 0)
+})
+
+
 run("complexity identifies linear semantic growth", () {
 	let linear_work = (n) {
 		let i = 0

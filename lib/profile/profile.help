@@ -8,6 +8,10 @@
 @template "measure(function)"
 @help "Measures semantic work and returns both totals and source-site attribution."
 
+@func timed
+@template "timed(function)"
+@help "Measures semantic work plus profiling-network inclusive/self host time for one function."
+
 @func experiment
 @template "experiment(size, function)"
 @help "Measures function(size), independently for one size or each size in a list."

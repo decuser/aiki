@@ -2,6 +2,7 @@ package substrate
 
 import (
 	"aiki/engine"
+	"aiki/engine/observe"
 	"aiki/engine/runtime/hal"
 	"aiki/engine/semantics/value"
 )
@@ -71,6 +72,53 @@ func profileMeasurementValue(m engine.SemanticMeasurement) value.Value {
 	return &value.List{Elements: []value.Value{
 		profileCountsValue(m.Counts),
 		&value.List{Elements: sites},
+	}}
+}
+
+func profileTimingValue(m engine.SemanticMeasurement) value.Value {
+	rows := observe.TimingRows(m.Graph)
+	out := make([]value.Value, 0, len(rows))
+	for _, row := range rows {
+		caller := "<measurement>"
+		if row.CallerID != 0 {
+			caller = observe.NodeDisplayName(row.Caller)
+		}
+		callee := observe.NodeDisplayName(row.Callee)
+		avg := int64(0)
+		if row.Count > 0 {
+			avg = row.InclusiveNS / row.Count
+		}
+		out = append(out, &value.List{Elements: []value.Value{
+			&value.String{Val: caller},
+			&value.String{Val: callee},
+			value.NewNumber(row.Count, 1),
+			value.NewNumber(row.InclusiveNS, 1),
+			value.NewNumber(row.SelfNS, 1),
+			value.NewNumber(avg, 1),
+			&value.String{Val: row.Callee.Identity.File},
+			&value.String{Val: row.Callee.Module},
+			&value.String{Val: row.Callee.Layer},
+			&value.String{Val: row.Callee.Boundary},
+		}})
+	}
+	return &value.List{Elements: out}
+}
+
+func halProfileTimed(args []value.Value, ctx *hal.EvalContext) value.Value {
+	if len(args) != 1 {
+		return value.NewFault("profile.timed: want 1 argument, got %d", len(args))
+	}
+	if ctx == nil || ctx.MeasureTimed == nil {
+		return value.NewFault("profile.timed: timed measurement context not available")
+	}
+	result, measurement := ctx.MeasureTimed(args[0], nil, false)
+	if fault, ok := result.(*value.Fault); ok {
+		return fault
+	}
+	return &value.List{Elements: []value.Value{
+		profileCountsValue(measurement.Counts),
+		value.NewNumber(measurement.HostElapsedNS, 1),
+		profileTimingValue(measurement),
 	}}
 }
 

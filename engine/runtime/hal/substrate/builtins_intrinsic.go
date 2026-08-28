@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"aiki/engine"
+	"aiki/engine/observe"
 	"aiki/engine/runtime/hal"
 	"aiki/engine/runtime/libpath"
 	"aiki/engine/runtime/modules"
@@ -36,6 +37,11 @@ func halApply(args []value.Value, ctx *hal.EvalContext) value.Value {
 		child.ProfileCursor = ctx.ProfileCall(fn, ctx.ProfileCursor)
 		targetCtx = &child
 	}
+	var timing *observe.TimingStack
+	if ctx != nil && targetCtx != nil && ctx.ProfileTiming != nil && targetCtx.ProfileCursor.Node() != 0 {
+		timing = ctx.ProfileTiming
+		timing.Push(ctx.ProfileCursor.Node(), targetCtx.ProfileCursor.Node())
+	}
 	call := func() value.Value {
 		switch f := fn.(type) {
 		case *value.Function:
@@ -49,10 +55,16 @@ func halApply(args []value.Value, ctx *hal.EvalContext) value.Value {
 			return value.NewFault("apply: first argument must be function, got %s", fn.Type())
 		}
 	}
+	var result value.Value
 	if ctx != nil && targetCtx != nil && ctx.ProfileAllocationCall != nil {
-		return ctx.ProfileAllocationCall(ctx.ProfileCursor, targetCtx.ProfileCursor, call)
+		result = ctx.ProfileAllocationCall(ctx.ProfileCursor, targetCtx.ProfileCursor, call)
+	} else {
+		result = call()
 	}
-	return call()
+	if timing != nil {
+		timing.Pop()
+	}
+	return result
 }
 
 // funcName returns a function's name for diagnostics, or a placeholder when
@@ -84,6 +96,9 @@ func applyUserFunction(fn *value.Function, args []value.Value, ctx *hal.EvalCont
 	callEnv.SetSemanticProbe(ctx.Probe)
 	if ctx.ProfileCursor.Node() != 0 {
 		callEnv.SetProfileCursor(ctx.ProfileCursor)
+	}
+	if ctx.ProfileTiming != nil {
+		callEnv.SetProfileTiming(ctx.ProfileTiming)
 	}
 
 	for i, param := range fn.Params {

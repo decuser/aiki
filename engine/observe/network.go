@@ -5,6 +5,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // NodeID is the compact execution-time identity of one profiling node.
@@ -278,6 +279,8 @@ type NetworkConfig struct {
 	EdgeCapacity        int
 	ScopedEventCapacity int
 	NodeHitCapacity     int
+	Timing              bool
+	TimingCapacity      int
 }
 
 const defaultEdgeCapacity = 1 << 14
@@ -298,6 +301,7 @@ type Network struct {
 	edges        edgeTable
 	scopedEvents edgeTable
 	allocations  allocationEdgeTable
+	timings      timingEdgeTable
 	nodeHits     []atomic.Int64
 }
 
@@ -326,6 +330,13 @@ func NewNetwork(registry *NodeRegistry, schema *ObservationSchema, cfg NetworkCo
 	}
 	if cfg.ScopedEventCapacity > 0 {
 		n.scopedEvents = newEdgeTable(cfg.ScopedEventCapacity)
+	}
+	if cfg.Timing {
+		capacity := cfg.TimingCapacity
+		if capacity == 0 {
+			capacity = defaultEdgeCapacity
+		}
+		n.timings = newTimingEdgeTable(capacity)
 	}
 	if cfg.NodeHitCapacity > 0 {
 		n.nodeHits = make([]atomic.Int64, cfg.NodeHitCapacity+1)
@@ -451,6 +462,82 @@ func (n *Network) AddAllocation(caller, callee NodeID, allocBytes, mallocs int64
 	n.allocations.add(caller, callee, allocBytes, mallocs)
 }
 
+// TimingEnabled reports whether host-time attribution is active for this network.
+func (n *Network) TimingEnabled() bool {
+	return n != nil && len(n.timings.keys) != 0
+}
+
+// AddTiming records host-time attribution for one dynamic caller->callee span.
+// Call counts remain owned by the ordinary edge table; timing is an optional
+// measure on the same identity and never increments the call population.
+func (n *Network) AddTiming(caller, callee NodeID, inclusiveNS, selfNS int64) {
+	if n == nil || len(n.timings.keys) == 0 || callee == 0 {
+		return
+	}
+	if inclusiveNS < 0 {
+		inclusiveNS = 0
+	}
+	if selfNS < 0 {
+		selfNS = 0
+	}
+	n.timings.add(caller, callee, inclusiveNS, selfNS)
+}
+
+// TimingStack is one dynamic execution branch's nested host-time attribution
+// state. It is intentionally separate per isolated/spawned branch so concurrent
+// wall time is never treated as synchronous child time of another goroutine.
+type TimingStack struct {
+	network *Network
+	frames  []timingFrame
+}
+
+type timingFrame struct {
+	caller  NodeID
+	callee  NodeID
+	started time.Time
+	childNS int64
+}
+
+func (n *Network) NewTimingStack() *TimingStack {
+	if !n.TimingEnabled() {
+		return nil
+	}
+	return &TimingStack{network: n, frames: make([]timingFrame, 0, 64)}
+}
+
+// Fork creates an independent dynamic stack in the same timing network.
+func (s *TimingStack) Fork() *TimingStack {
+	if s == nil || s.network == nil {
+		return nil
+	}
+	return &TimingStack{network: s.network, frames: make([]timingFrame, 0, 64)}
+}
+
+func (s *TimingStack) Push(caller, callee NodeID) {
+	if s == nil || s.network == nil || callee == 0 {
+		return
+	}
+	s.frames = append(s.frames, timingFrame{caller: caller, callee: callee, started: time.Now()})
+}
+
+func (s *TimingStack) Pop() {
+	if s == nil || len(s.frames) == 0 {
+		return
+	}
+	i := len(s.frames) - 1
+	f := s.frames[i]
+	elapsed := time.Since(f.started).Nanoseconds()
+	self := elapsed - f.childNS
+	if self < 0 {
+		self = 0
+	}
+	s.frames = s.frames[:i]
+	s.network.AddTiming(f.caller, f.callee, elapsed, self)
+	if len(s.frames) > 0 {
+		s.frames[len(s.frames)-1].childNS += elapsed
+	}
+}
+
 // Cursor is the execution context carried by the evaluator/runtime. It avoids
 // reconstructing caller identity from names or environment inspection: the
 // current node is explicit state. A call records the edge and returns the child
@@ -498,9 +585,11 @@ type Snapshot struct {
 	Edges               []EdgeCount
 	ScopedEvents        []ScopedEventCount
 	Allocations         []EdgeAllocationCount
+	Timings             []EdgeTiming
 	EdgeOverflow        int64
 	ScopedEventOverflow int64
 	AllocationOverflow  int64
+	TimingOverflow      int64
 }
 
 type NamedCount struct {
@@ -512,6 +601,15 @@ type EdgeCount struct {
 	Caller NodeID
 	Callee NodeID
 	Count  int64
+}
+
+// EdgeTiming is optional host-time attribution on one dynamic call identity.
+// Caller may be zero for a measured root span. Durations are nanoseconds.
+type EdgeTiming struct {
+	Caller      NodeID
+	Callee      NodeID
+	InclusiveNS int64
+	SelfNS      int64
 }
 
 // EdgeAllocationCount is an optional externally measured allocator delta
@@ -567,6 +665,10 @@ func (n *Network) Snapshot() Snapshot {
 	if len(n.allocations.keys) > 0 {
 		out.Allocations = n.allocations.snapshot()
 		out.AllocationOverflow = n.allocations.overflow.Load()
+	}
+	if len(n.timings.keys) > 0 {
+		out.Timings = n.timings.snapshot()
+		out.TimingOverflow = n.timings.overflow.Load()
 	}
 	return out
 }
@@ -643,6 +745,80 @@ func (t *edgeTable) snapshot() []EdgeCount {
 			Caller: NodeID(packed >> 32),
 			Callee: NodeID(uint32(packed)),
 			Count:  t.counts[i].Load(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Caller != out[j].Caller {
+			return out[i].Caller < out[j].Caller
+		}
+		return out[i].Callee < out[j].Callee
+	})
+	return out
+}
+
+// timingEdgeTable is the optional fixed-capacity store for attributed host
+// durations. It shares caller/callee identity with direct call edges but owns no
+// call count, preserving edges as the call-population authority.
+type timingEdgeTable struct {
+	mask        uint64
+	keys        []atomic.Uint64
+	inclusiveNS []atomic.Int64
+	selfNS      []atomic.Int64
+	overflow    atomic.Int64
+}
+
+func newTimingEdgeTable(capacity int) timingEdgeTable {
+	if capacity < 2 {
+		capacity = 2
+	}
+	capacity = nextPowerOfTwo(capacity)
+	return timingEdgeTable{
+		mask:        uint64(capacity - 1),
+		keys:        make([]atomic.Uint64, capacity),
+		inclusiveNS: make([]atomic.Int64, capacity),
+		selfNS:      make([]atomic.Int64, capacity),
+	}
+}
+
+func (t *timingEdgeTable) add(caller, callee NodeID, inclusiveNS, selfNS int64) {
+	encoded := packEdge(caller, callee)
+	if encoded == 0 {
+		return
+	}
+	idx := mix64(encoded) & t.mask
+	for probes := uint64(0); probes <= t.mask; {
+		key := t.keys[idx].Load()
+		if key == encoded {
+			t.inclusiveNS[idx].Add(inclusiveNS)
+			t.selfNS[idx].Add(selfNS)
+			return
+		}
+		if key == 0 {
+			if t.keys[idx].CompareAndSwap(0, encoded) {
+				t.inclusiveNS[idx].Add(inclusiveNS)
+				t.selfNS[idx].Add(selfNS)
+				return
+			}
+			continue
+		}
+		probes++
+		idx = (idx + 1) & t.mask
+	}
+	t.overflow.Add(1)
+}
+
+func (t *timingEdgeTable) snapshot() []EdgeTiming {
+	out := make([]EdgeTiming, 0)
+	for i := range t.keys {
+		encoded := t.keys[i].Load()
+		if encoded == 0 {
+			continue
+		}
+		out = append(out, EdgeTiming{
+			Caller:      NodeID(encoded >> 32),
+			Callee:      NodeID(uint32(encoded)),
+			InclusiveNS: t.inclusiveNS[i].Load(),
+			SelfNS:      t.selfNS[i].Load(),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

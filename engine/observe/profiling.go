@@ -349,14 +349,15 @@ type SemanticSiteCount struct {
 
 // SemanticMeasurement is the result of one measured Aiki computation.
 type SemanticMeasurement struct {
-	Counts      SemanticCounts
-	Numbers     NumberRealizationCounts
-	CallNumbers NumberRealizationCounts
-	Calls       CallRealizationCounts
-	Lists       ListRealizationCounts
-	Envs        EnvRealizationCounts
-	Sites       []SemanticSiteCount
-	Graph       GraphMeasurement
+	Counts        SemanticCounts
+	Numbers       NumberRealizationCounts
+	CallNumbers   NumberRealizationCounts
+	Calls         CallRealizationCounts
+	Lists         ListRealizationCounts
+	Envs          EnvRealizationCounts
+	Sites         []SemanticSiteCount
+	Graph         GraphMeasurement
+	HostElapsedNS int64
 }
 
 // GraphMeasurement is the immutable post-execution call-network view exposed
@@ -366,8 +367,202 @@ type GraphMeasurement struct {
 	Nodes              []Node
 	Edges              []EdgeCount
 	Allocations        []EdgeAllocationCount
+	Timings            []EdgeTiming
 	EdgeOverflow       int64
 	AllocationOverflow int64
+	TimingOverflow     int64
+}
+
+// TimingRow resolves one timed caller->callee identity with its existing call
+// population. Timing owns durations only; Count is derived from Graph.Edges.
+type TimingRow struct {
+	Caller      Node
+	Callee      Node
+	CallerID    NodeID
+	CalleeID    NodeID
+	Count       int64
+	InclusiveNS int64
+	SelfNS      int64
+}
+
+// TimingRows returns timed call identities ordered by descending self time,
+// then inclusive time. CallerID may be zero for a measured root span.
+func TimingRows(g GraphMeasurement) []TimingRow {
+	if len(g.Timings) == 0 {
+		return nil
+	}
+	nodes := make(map[NodeID]Node, len(g.Nodes))
+	for _, node := range g.Nodes {
+		nodes[node.ID] = node
+	}
+	counts := make(map[[2]NodeID]int64, len(g.Edges))
+	for _, edge := range g.Edges {
+		counts[[2]NodeID{edge.Caller, edge.Callee}] += edge.Count
+	}
+	out := make([]TimingRow, 0, len(g.Timings))
+	for _, timing := range g.Timings {
+		row := TimingRow{
+			CallerID: timing.Caller, CalleeID: timing.Callee,
+			Count:       counts[[2]NodeID{timing.Caller, timing.Callee}],
+			InclusiveNS: timing.InclusiveNS, SelfNS: timing.SelfNS,
+		}
+		if timing.Caller != 0 {
+			row.Caller = nodes[timing.Caller]
+		} else {
+			row.Count = 1
+		}
+		row.Callee = nodes[timing.Callee]
+		out = append(out, row)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SelfNS != out[j].SelfNS {
+			return out[i].SelfNS > out[j].SelfNS
+		}
+		if out[i].InclusiveNS != out[j].InclusiveNS {
+			return out[i].InclusiveNS > out[j].InclusiveNS
+		}
+		if out[i].CallerID != out[j].CallerID {
+			return out[i].CallerID < out[j].CallerID
+		}
+		return out[i].CalleeID < out[j].CalleeID
+	})
+	return out
+}
+
+type TimingRollup struct {
+	Name        string
+	Calls       int64
+	InclusiveNS int64
+	SelfNS      int64
+	Nodes       int
+}
+
+func timingRollup(g GraphMeasurement, key func(Node) string) []TimingRollup {
+	type accum struct {
+		calls, inclusive, self int64
+		nodes                  map[NodeID]struct{}
+	}
+	m := make(map[string]*accum)
+	for _, row := range TimingRows(g) {
+		name := key(row.Callee)
+		if name == "" {
+			name = "<unknown>"
+		}
+		a := m[name]
+		if a == nil {
+			a = &accum{nodes: make(map[NodeID]struct{})}
+			m[name] = a
+		}
+		a.calls += row.Count
+		a.inclusive += row.InclusiveNS
+		a.self += row.SelfNS
+		a.nodes[row.CalleeID] = struct{}{}
+	}
+	out := make([]TimingRollup, 0, len(m))
+	for name, a := range m {
+		out = append(out, TimingRollup{Name: name, Calls: a.calls, InclusiveNS: a.inclusive, SelfNS: a.self, Nodes: len(a.nodes)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SelfNS != out[j].SelfNS {
+			return out[i].SelfNS > out[j].SelfNS
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+func FileTimingRollup(g GraphMeasurement) []TimingRollup {
+	return timingRollup(g, func(n Node) string { return n.Identity.File })
+}
+func ModuleTimingRollup(g GraphMeasurement) []TimingRollup {
+	return timingRollup(g, func(n Node) string { return n.Module })
+}
+func LayerTimingRollup(g GraphMeasurement) []TimingRollup {
+	return timingRollup(g, func(n Node) string { return n.Layer })
+}
+func BoundaryTimingRollup(g GraphMeasurement) []TimingRollup {
+	return timingRollup(g, func(n Node) string { return n.Boundary })
+}
+
+type NodeTimingRow struct {
+	Node        Node
+	Count       int64
+	InclusiveNS int64
+	SelfNS      int64
+}
+
+func NodeTimingRows(g GraphMeasurement) []NodeTimingRow {
+	type accum struct{ count, inclusive, self int64 }
+	m := make(map[NodeID]*accum)
+	nodes := make(map[NodeID]Node, len(g.Nodes))
+	for _, n := range g.Nodes {
+		nodes[n.ID] = n
+	}
+	for _, row := range TimingRows(g) {
+		a := m[row.CalleeID]
+		if a == nil {
+			a = &accum{}
+			m[row.CalleeID] = a
+		}
+		a.count += row.Count
+		a.inclusive += row.InclusiveNS
+		a.self += row.SelfNS
+	}
+	out := make([]NodeTimingRow, 0, len(m))
+	for id, a := range m {
+		out = append(out, NodeTimingRow{Node: nodes[id], Count: a.count, InclusiveNS: a.inclusive, SelfNS: a.self})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SelfNS != out[j].SelfNS {
+			return out[i].SelfNS > out[j].SelfNS
+		}
+		if out[i].InclusiveNS != out[j].InclusiveNS {
+			return out[i].InclusiveNS > out[j].InclusiveNS
+		}
+		return out[i].Node.ID < out[j].Node.ID
+	})
+	return out
+}
+
+type BoundaryTiming struct {
+	From        string
+	To          string
+	Calls       int64
+	InclusiveNS int64
+	SelfNS      int64
+}
+
+func BoundaryCrossingTimings(g GraphMeasurement) []BoundaryTiming {
+	type key struct{ from, to string }
+	m := make(map[key]*BoundaryTiming)
+	for _, row := range TimingRows(g) {
+		if row.CallerID == 0 || row.Caller.Boundary == "" || row.Callee.Boundary == "" || row.Caller.Boundary == row.Callee.Boundary {
+			continue
+		}
+		k := key{row.Caller.Boundary, row.Callee.Boundary}
+		a := m[k]
+		if a == nil {
+			a = &BoundaryTiming{From: k.from, To: k.to}
+			m[k] = a
+		}
+		a.Calls += row.Count
+		a.InclusiveNS += row.InclusiveNS
+		a.SelfNS += row.SelfNS
+	}
+	out := make([]BoundaryTiming, 0, len(m))
+	for _, a := range m {
+		out = append(out, *a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SelfNS != out[j].SelfNS {
+			return out[i].SelfNS > out[j].SelfNS
+		}
+		if out[i].From != out[j].From {
+			return out[i].From < out[j].From
+		}
+		return out[i].To < out[j].To
+	})
+	return out
 }
 
 // ProfileLabels are the stable correlation dimensions written into Go CPU

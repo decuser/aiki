@@ -221,6 +221,7 @@ var nonHALRoles = map[string]Role{
 	"_system_require":     RoleService,
 	"_profile_counts":     RoleService,
 	"_profile_measure":    RoleService,
+	"_profile_timed":      RoleService,
 	"_profile_experiment": RoleService,
 	"_quit":               RoleService,
 	"_reset":              RoleService,

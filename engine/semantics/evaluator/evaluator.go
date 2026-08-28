@@ -4,6 +4,7 @@ package evaluator
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"aiki/engine"
 	"aiki/engine/runtime/hal"
@@ -236,9 +237,23 @@ func (e *Evaluator) semanticCallHit(fn value.Value, node *syntax.Node, env *valu
 }
 
 func (e *Evaluator) measure(fn value.Value, args []value.Value, node *syntax.Node, env *value.Env, attributed bool) (value.Value, engine.SemanticMeasurement) {
+	return e.measureWithTiming(fn, args, node, env, attributed, false)
+}
+
+func (e *Evaluator) measureTimed(fn value.Value, args []value.Value, node *syntax.Node, env *value.Env, attributed bool) (value.Value, engine.SemanticMeasurement) {
+	return e.measureWithTiming(fn, args, node, env, attributed, true)
+}
+
+func (e *Evaluator) measureWithTiming(fn value.Value, args []value.Value, node *syntax.Node, env *value.Env, attributed bool, timing bool) (value.Value, engine.SemanticMeasurement) {
 	var probe *ProfileProbe
 	if parent, ok := e.activeProbe(env).(*ProfileProbe); ok {
-		probe = parent.childMeasurement(attributed)
+		if timing {
+			probe = parent.childTimedMeasurement(attributed)
+		} else {
+			probe = parent.childMeasurement(attributed)
+		}
+	} else if timing {
+		probe = NewTimedProfileProbe(attributed)
 	} else {
 		probe = NewProfileProbe(attributed)
 	}
@@ -247,8 +262,14 @@ func (e *Evaluator) measure(fn value.Value, args []value.Value, node *syntax.Nod
 	// Measurement is a new capture network but remains in the same node identity
 	// universe. The measured call starts causally at the caller's current node.
 	measureEnv.SetProfileCursor(env.GetProfileCursor())
+	if timing {
+		measureEnv.SetProfileTiming(probe.NewTimingStack())
+	}
+	started := time.Now()
 	result := e.applyFunction(fn, args, node, measureEnv)
-	return result, probe.Measurement()
+	m := probe.Measurement()
+	m.HostElapsedNS = time.Since(started).Nanoseconds()
+	return result, m
 }
 
 func (e *Evaluator) profileLabelsEnabled() bool {

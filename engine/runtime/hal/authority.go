@@ -230,6 +230,7 @@ var authorityPolicy = map[string][]string{
 		"_profile_counts",
 		"_profile_experiment",
 		"_profile_measure",
+		"_profile_timed",
 	},
 	"lib/random/random.ai": {
 		"_random",
@@ -325,6 +326,7 @@ var authorityPolicy = map[string][]string{
 		"_canvas_alive",
 		"_profile_counts",
 		"_profile_measure",
+		"_profile_timed",
 		"_profile_experiment",
 		"_test_equal",
 		"_test_not_equal",

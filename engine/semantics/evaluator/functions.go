@@ -9,6 +9,23 @@ import (
 	"strconv"
 )
 
+func (e *Evaluator) beginProfileTiming(env *value.Env, caller, callee observe.Cursor) *observe.TimingStack {
+	if env == nil || callee.Node() == 0 {
+		return nil
+	}
+	stack := env.GetProfileTiming()
+	if stack != nil {
+		stack.Push(caller.Node(), callee.Node())
+	}
+	return stack
+}
+
+func (e *Evaluator) finishProfileTiming(stack *observe.TimingStack) {
+	if stack != nil {
+		stack.Pop()
+	}
+}
+
 func (e *Evaluator) applyFunction(fn value.Value, args []value.Value, node *syntax.Node, env *value.Env) value.Value {
 	return e.applyFunctionOwned(fn, args, nil, node, env)
 }
@@ -18,6 +35,7 @@ func (e *Evaluator) applyFunction(fn value.Value, args []value.Value, node *synt
 func (e *Evaluator) applyFunctionOwned(fn value.Value, args []value.Value, argFrame *argFrame, node *syntax.Node, env *value.Env) value.Value {
 	probe := e.semanticCallHit(fn, node, env)
 	callCursor := e.profileCallCursor(fn, env, probe)
+	callerCursor := env.GetProfileCursor()
 	switch f := fn.(type) {
 	case *value.Function:
 		return e.numberCallResult(e.applyUserFunctionOwned(f, args, argFrame, node, env, callCursor), probe)
@@ -25,6 +43,7 @@ func (e *Evaluator) applyFunctionOwned(fn value.Value, args []value.Value, argFr
 		if argFrame != nil {
 			defer e.releaseArgFrame(argFrame)
 		}
+		timing := e.beginProfileTiming(env, callerCursor, callCursor)
 		var result value.Value
 
 		needsContext := true
@@ -48,6 +67,7 @@ func (e *Evaluator) applyFunctionOwned(fn value.Value, args []value.Value, argFr
 		} else {
 			result = e.callSubstrateValue(f, args, node, env, engine.ProfileLabels{}, needsContext, probe, callCursor)
 		}
+		e.finishProfileTiming(timing)
 		// Annotate HAL faults with call site location
 		if fault, ok := result.(*value.Fault); ok && fault.File == "" {
 			fault.File = env.GetFile()
@@ -92,6 +112,7 @@ func (e *Evaluator) callSubstrateValue(f value.Callable, args []value.Value, nod
 		Eval:          e.Eval,
 		Probe:         probe,
 		ProfileCursor: callCursor,
+		ProfileTiming: env.GetProfileTiming(),
 		ProfileCall: func(target value.Value, caller observe.Cursor) observe.Cursor {
 			if p != nil {
 				return p.callCursor(target, caller)
@@ -101,6 +122,9 @@ func (e *Evaluator) callSubstrateValue(f value.Callable, args []value.Value, nod
 		Labels: parentLabels,
 		Measure: func(target value.Value, targetArgs []value.Value, attributed bool) (value.Value, engine.SemanticMeasurement) {
 			return e.measure(target, targetArgs, node, env, attributed)
+		},
+		MeasureTimed: func(target value.Value, targetArgs []value.Value, attributed bool) (value.Value, engine.SemanticMeasurement) {
+			return e.measureTimed(target, targetArgs, node, env, attributed)
 		},
 		WithProfileLabels: e.withProfileLabels,
 	}
@@ -159,15 +183,18 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 	currentArgFrame := initialArgFrame
 	callSite := node
 	currentCursor := initialCursor
+	currentCaller := env.GetProfileCursor()
 	pushed := false
 	var reusableCallEnv *value.Env
 
 	for {
+		timing := e.beginProfileTiming(env, currentCaller, currentCursor)
 		fnEnv, ok := currentFn.Env.(*value.Env)
 		if !ok {
 			if currentArgFrame != nil {
 				e.releaseArgFrame(currentArgFrame)
 			}
+			e.finishProfileTiming(timing)
 			return e.makeFault(callSite, env, "invalid function environment")
 		}
 
@@ -176,6 +203,7 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 			if currentArgFrame != nil {
 				e.releaseArgFrame(currentArgFrame)
 			}
+			e.finishProfileTiming(timing)
 			return e.makeFault(callSite, env, "%s: want %d arguments, got %d", currentFn.Name, len(currentFn.Params), len(currentArgs))
 		}
 
@@ -208,6 +236,7 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 				callEnv.ClearCallParams()
 				e.releaseArgFrame(currentArgFrame)
 			}
+			e.finishProfileTiming(timing)
 			return e.makeFault(callSite, env, "invalid function body")
 		}
 
@@ -226,6 +255,7 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 					callEnv.ClearCallParams()
 					e.releaseArgFrame(currentArgFrame)
 				}
+				e.finishProfileTiming(timing)
 				return e.makeFault(callSite, callEnv, "stack overflow")
 			}
 			callEnv.PushFrame(funcName, line, scope)
@@ -257,9 +287,12 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 				callEnv.ClearCallParams()
 				e.releaseArgFrame(currentArgFrame)
 			}
+			previousCursor := currentCursor
+			e.finishProfileTiming(timing)
 			if p, ok := e.activeProbe(callEnv).(*ProfileProbe); ok {
 				currentCursor = p.callCursor(tc.Fn, currentCursor)
 			}
+			currentCaller = previousCursor
 			currentFn = tc.Fn
 			currentArgs = tc.Args
 			currentArgFrame = tc.ArgFrame
@@ -279,9 +312,12 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 					callEnv.ClearCallParams()
 					e.releaseArgFrame(currentArgFrame)
 				}
+				previousCursor := currentCursor
+				e.finishProfileTiming(timing)
 				if p, ok := e.activeProbe(callEnv).(*ProfileProbe); ok {
 					currentCursor = p.callCursor(tc.Fn, currentCursor)
 				}
+				currentCaller = previousCursor
 				currentFn = tc.Fn
 				currentArgs = tc.Args
 				currentArgFrame = tc.ArgFrame
@@ -293,6 +329,7 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 				e.releaseArgFrame(currentArgFrame)
 			}
 			callEnv.PopFrame()
+			e.finishProfileTiming(timing)
 			return ret.Val
 		}
 
@@ -302,6 +339,7 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 				e.releaseArgFrame(currentArgFrame)
 			}
 			callEnv.PopFrame()
+			e.finishProfileTiming(timing)
 			return result
 		}
 
@@ -310,6 +348,7 @@ func (e *Evaluator) applyUserFunctionOwned(fn *value.Function, args []value.Valu
 			e.releaseArgFrame(currentArgFrame)
 		}
 		callEnv.PopFrame()
+		e.finishProfileTiming(timing)
 		return result
 	}
 }

@@ -10,6 +10,12 @@ let measure = (function) {
 	_profile_measure(function)
 }
 
+# timed(function) measures one computation with profiling-network host-time
+# attribution. Returns [counts, elapsed_ns, timing_rows].
+let timed = (function) {
+	_profile_timed(function)
+}
+
 # experiment(size, function) measures function(size). A list of sizes
 # produces one independent measurement for each supplied size.
 let experiment = (size, function) {
@@ -139,4 +145,4 @@ let complexity = (results) {
 	return out
 }
 
-export(:counts, :measure, :experiment, :complexity)
+export(:counts, :measure, :timed, :experiment, :complexity)

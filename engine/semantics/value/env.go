@@ -201,6 +201,7 @@ type Env struct {
 	authority        Authority
 	semanticProbe    observe.SemanticProbe // dynamic profiling context
 	profileCursor    observe.Cursor        // dynamic profiling call identity
+	profileTiming    *observe.TimingStack  // dynamic host-time call stack
 	cold             *envCold
 
 	envKind          observe.EnvKind
@@ -237,6 +238,7 @@ func NewEnclosedEnv(outer *Env) *Env {
 		stackLimit:    outer.stackLimit,
 		semanticProbe: outer.semanticProbe,
 		profileCursor: outer.profileCursor,
+		profileTiming: outer.profileTiming,
 		envKind:       observe.EnvKindEnclosed,
 	}
 	env.recordPhysical()
@@ -254,6 +256,7 @@ func NewEnclosedEnvWithScope(outer *Env, scope Scope) *Env {
 		stackLimit:    outer.stackLimit,
 		semanticProbe: outer.semanticProbe,
 		profileCursor: outer.profileCursor,
+		profileTiming: outer.profileTiming,
 		envKind:       observe.EnvKindEnclosed,
 	}
 	env.recordPhysical()
@@ -283,7 +286,11 @@ func NewIsolatedEnclosedEnvWithAuthority(outer *Env, authority Authority) *Env {
 		stackLimit:    &limit,
 		semanticProbe: outer.semanticProbe,
 		profileCursor: outer.profileCursor,
+		profileTiming: nil,
 		envKind:       observe.EnvKindIsolated,
+	}
+	if outer.profileTiming != nil {
+		env.profileTiming = outer.profileTiming.Fork()
 	}
 	env.recordPhysical()
 	return env
@@ -303,6 +310,7 @@ func NewCallEnv(lexicalOuter, caller *Env) *Env {
 		stackLimit:    caller.stackLimit,
 		semanticProbe: caller.semanticProbe,
 		profileCursor: caller.profileCursor,
+		profileTiming: caller.profileTiming,
 		envKind:       observe.EnvKindCall,
 	}
 	env.recordPhysical()
@@ -327,6 +335,7 @@ func (e *Env) ResetCallEnv(lexicalOuter, caller *Env) {
 	e.authority = lexicalOuter.authority
 	e.semanticProbe = caller.semanticProbe
 	e.profileCursor = caller.profileCursor
+	e.profileTiming = caller.profileTiming
 	e.cold = nil
 	e.envKind = observe.EnvKindCall
 	e.bindingHighwater = 0
@@ -453,6 +462,21 @@ func (e *Env) GetProfileCursor() observe.Cursor {
 		return observe.Cursor{}
 	}
 	return e.profileCursor
+}
+
+// SetProfileTiming sets the dynamic host-time profiling stack.
+func (e *Env) SetProfileTiming(stack *observe.TimingStack) {
+	if e != nil {
+		e.profileTiming = stack
+	}
+}
+
+// GetProfileTiming returns the dynamic host-time profiling stack.
+func (e *Env) GetProfileTiming() *observe.TimingStack {
+	if e == nil {
+		return nil
+	}
+	return e.profileTiming
 }
 
 // GetScope returns the scope.

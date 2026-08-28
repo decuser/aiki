@@ -55,6 +55,25 @@ The site data answers where the semantic work arose in the Aiki program. The
 `detail` field identifies the called function or primitive when applicable.
 Source attribution is opt-in so `counts` keeps the cheaper counter-only path.
 
+`profile.timed(function)` measures one zero-argument computation with direct-call
+host-time attribution enabled. It returns:
+
+```text
+[counts, elapsed_ns, timing_rows]
+```
+
+Each timing row is:
+
+```text
+[caller, callee, calls, inclusive_ns, self_ns, average_ns,
+ file, module, layer, boundary]
+```
+
+Timing rows are ordered by descending self time. The call count is derived from
+the profiling network's existing edge population; timing does not maintain a
+second call counter. `elapsed_ns` brackets the complete measured function.
+Setup performed before `profile.timed` remains outside the interval.
+
 `profile.experiment(size, function)` measures `function(size)`. If `size` is a
 list, every supplied value is measured independently. Aiki assigns no meaning
 to the size value; the measured function does.
@@ -146,9 +165,38 @@ file/module-library/layer rollups. A boundary crossing is classified from both
 ends of an edge; it is not a separately maintained callee-class counter. Edge
 table overflow is reported explicitly.
 
-The graph does not report a synthetic inclusive/exclusive "cost" from call
-counts. Inclusive/exclusive analysis is only meaningful for measures whose
-semantics support that interpretation.
+The graph does not synthesize inclusive/exclusive "cost" from call counts.
+When host-time attribution is explicitly enabled, inclusive/self views are
+derived from measured dynamic call spans whose semantics support that
+interpretation.
+
+### Host-time attribution
+
+Host-time attribution is opt-in:
+
+```bash
+./aiki profile --counts -time program.ai
+./aiki profile --counts -time -depth 1 -top 30 program.ai
+```
+
+`-time` implies direct-edge capture when `-depth` is otherwise zero. The same
+profiling network stores optional inclusive and self nanosecond measures on the
+existing caller->callee identity. Reports include top timed nodes, timed edges,
+file/module/layer/boundary rollups, and true timed boundary crossings.
+
+Inclusive time contains nested calls and is intentionally non-additive. Self
+(exclusive) time subtracts synchronous nested call spans and is the primary
+rollup for asking where host time was spent in a single-threaded workload.
+Spawned computations use independent dynamic timing stacks: concurrent branch
+wall spans are not subtracted from their parent as synchronous child work.
+Because concurrent wall intervals overlap, sums across concurrent branches may
+exceed whole-run elapsed time.
+
+Timing reads the host monotonic clock at dynamic call boundaries and therefore
+adds substantial overhead on call-heavy programs. Counts remain the cheap first
+pass; timed attribution is a diagnostic mode. Performance conclusions should
+compare an un-timed control with timed runs and should prefer workloads long
+enough for timer overhead not to dominate.
 
 ### Targeted allocation attribution
 

@@ -29,17 +29,17 @@ type ProfileProbe struct {
 }
 
 func NewProfileProbe(attributed bool) *ProfileProbe {
-	return newProfileProbe(attributed, observe.DepthFlat, nil, nil)
+	return newProfileProbe(attributed, observe.DepthFlat, false, nil, nil)
 }
 
 // NewProfileProbeWithDepth enables the network fidelity needed by internal
 // profiling tests and the later reporting cut. Existing profile behavior stays
 // level zero until the command surface explicitly opts into edge capture.
 func NewProfileProbeWithDepth(attributed bool, depth observe.Depth) *ProfileProbe {
-	return newProfileProbe(attributed, depth, nil, nil)
+	return newProfileProbe(attributed, depth, false, nil, nil)
 }
 
-func newProfileProbe(attributed bool, depth observe.Depth, registry *observe.NodeRegistry, primitiveNodes []observe.NodeID) *ProfileProbe {
+func newProfileProbe(attributed bool, depth observe.Depth, timing bool, registry *observe.NodeRegistry, primitiveNodes []observe.NodeID) *ProfileProbe {
 	schema := observe.NewObservationSchema()
 	events := observe.RegisterSemanticEvents(schema)
 	numberEvents := observe.RegisterNumberRealizationEvents(schema)
@@ -60,7 +60,7 @@ func newProfileProbe(attributed bool, depth observe.Depth, registry *observe.Nod
 			primitiveNodes[def.Ordinal] = id
 		}
 	}
-	cfg := observe.NetworkConfig{Depth: depth}
+	cfg := observe.NetworkConfig{Depth: depth, Timing: timing}
 	if attributed {
 		cfg.ScopedEventCapacity = 1 << 15
 	}
@@ -86,12 +86,50 @@ func (p *ProfileProbe) childMeasurement(attributed bool) *ProfileProbe {
 	if p == nil {
 		return NewProfileProbe(attributed)
 	}
-	child := newProfileProbe(attributed, p.network.Depth, p.registry, p.primitiveNodes)
+	child := newProfileProbe(attributed, p.network.Depth, false, p.registry, p.primitiveNodes)
 	if p.allocationTarget != 0 {
 		child.allocationTarget = p.allocationTarget
 		child.network.EnableAllocationAttribution(0)
 	}
 	return child
+}
+
+func (p *ProfileProbe) childTimedMeasurement(attributed bool) *ProfileProbe {
+	if p == nil {
+		return newProfileProbe(attributed, observe.DepthEdges, true, nil, nil)
+	}
+	child := newProfileProbe(attributed, observe.DepthEdges, true, p.registry, p.primitiveNodes)
+	return child
+}
+
+func NewTimedProfileProbe(attributed bool) *ProfileProbe {
+	return newProfileProbe(attributed, observe.DepthEdges, true, nil, nil)
+}
+
+func NewTimedProfileProbeWithDepth(attributed bool, depth observe.Depth) *ProfileProbe {
+	if depth < observe.DepthEdges {
+		depth = observe.DepthEdges
+	}
+	return newProfileProbe(attributed, depth, true, nil, nil)
+}
+
+func (p *ProfileProbe) NewTimingStack() *observe.TimingStack {
+	if p == nil || p.network == nil {
+		return nil
+	}
+	return p.network.NewTimingStack()
+}
+
+func (p *ProfileProbe) BeginRootTiming(env *value.Env, file string) func() {
+	if p == nil || env == nil || p.network == nil || !p.network.TimingEnabled() {
+		return func() {}
+	}
+	cursor := p.rootCursor(file)
+	env.SetProfileCursor(cursor)
+	stack := p.network.NewTimingStack()
+	env.SetProfileTiming(stack)
+	stack.Push(0, cursor.Node())
+	return stack.Pop
 }
 
 func (p *ProfileProbe) rootCursor(file string) observe.Cursor {
@@ -626,8 +664,10 @@ func (p *ProfileProbe) Measurement() engine.SemanticMeasurement {
 			Nodes:              p.registry.Nodes(),
 			Edges:              append([]observe.EdgeCount(nil), snapshot.Edges...),
 			Allocations:        append([]observe.EdgeAllocationCount(nil), snapshot.Allocations...),
+			Timings:            append([]observe.EdgeTiming(nil), snapshot.Timings...),
 			EdgeOverflow:       snapshot.EdgeOverflow,
 			AllocationOverflow: snapshot.AllocationOverflow,
+			TimingOverflow:     snapshot.TimingOverflow,
 		}
 	}
 	return m
