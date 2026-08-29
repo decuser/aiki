@@ -1,14 +1,13 @@
-// Package realization contains provider-private mechanics for admitted machine
-// realizations. It deliberately operates below the ordinary Aiki callable/value
-// ABI: hot machine interactions use fixed-width host values and pre-resolved
-// bindings, crossing back into interpreted Aiki only when a binding explicitly
-// requires it.
-package realization
+// Package hostnative contains generic mechanics for host-native implementations
+// of Aiki semantic contracts. It deliberately operates below the ordinary Aiki
+// callable/value ABI: hot interactions use fixed-width host values and pre-resolved
+// bindings, crossing back into interpreted Aiki only when explicitly required.
+package hostnative
 
 import "fmt"
 
-// Word is the fixed-width carrier used between admitted machine realizations.
-// Its representation is provider-private; ordinary Aiki numeric semantics do
+// Word is the fixed-width carrier used between admitted host-native implementations.
+// Its representation is implementation-private; ordinary Aiki numeric semantics do
 // not constrain or reinterpret these bits.
 type Word uint64
 
@@ -56,10 +55,10 @@ type Transport struct {
 // deliberately configurable so the mechanism is not tied to one machine bus.
 func NewTransport(selectorBits uint8, miss DirectEndpoint) (*Transport, error) {
 	if selectorBits == 0 || selectorBits > 24 {
-		return nil, fmt.Errorf("realization transport: selector width %d out of range", selectorBits)
+		return nil, fmt.Errorf("host-native transport: selector width %d out of range", selectorBits)
 	}
 	if miss == nil {
-		return nil, fmt.Errorf("realization transport: miss endpoint is required")
+		return nil, fmt.Errorf("host-native transport: miss endpoint is required")
 	}
 	size := 1 << selectorBits
 	t := &Transport{
@@ -67,7 +66,7 @@ func NewTransport(selectorBits uint8, miss DirectEndpoint) (*Transport, error) {
 		bindings: []endpointBinding{{direct: miss}},
 	}
 	// Endpoint zero is the miss binding. Preserve the original selector as its
-	// local offset so the miss realization can report/encode the exact failing
+	// local offset so the miss implementation can report/encode the exact failing
 	// selector without unpacking it from the packet.
 	for selector := range t.routes {
 		t.routes[selector] = uint64(uint32(selector))
@@ -75,17 +74,58 @@ func NewTransport(selectorBits uint8, miss DirectEndpoint) (*Transport, error) {
 	return t, nil
 }
 
-// RegisterDirect admits a direct realization for the inclusive selector range.
+// RegisterDirect admits a direct host-native implementation for the inclusive selector range.
 // The endpoint receives selector-start as its local offset. Registration rejects
 // overlap so runtime dispatch never needs an ordered decision tree. A combined
-// realization may choose a selector wider than the architectural address—for
+// host-native implementation may choose a selector wider than the architectural address—for
 // example address plus cycle bits—so operation selection can also be resolved
 // at registration time when useful.
 func (t *Transport) RegisterDirect(start, end uint32, endpoint DirectEndpoint) (EndpointID, error) {
 	if endpoint == nil {
-		return 0, fmt.Errorf("realization transport: direct endpoint is required")
+		return 0, fmt.Errorf("host-native transport: direct endpoint is required")
 	}
 	return t.register(start, end, endpoint)
+}
+
+// ReplaceDirect replaces an already-registered inclusive selector range with a
+// direct endpoint. This is composition-time refinement: it is intended for a
+// host-native implementation that can realize a strict subset of a broader
+// interpreted binding. Every selector in the range must already be registered
+// and still interpreted, so replacement cannot silently shadow another direct
+// implementation. Runtime dispatch is unchanged: routes are rewritten once and
+// Transfer still performs the same single route lookup and binding call.
+func (t *Transport) ReplaceDirect(start, end uint32, endpoint DirectEndpoint) (EndpointID, error) {
+	if endpoint == nil {
+		return 0, fmt.Errorf("host-native transport: direct endpoint is required")
+	}
+	if start > end || uint64(end) >= uint64(len(t.routes)) {
+		return 0, fmt.Errorf("host-native transport: invalid range %d..%d", start, end)
+	}
+	for selector := start; selector <= end; selector++ {
+		id := EndpointID(t.routes[selector] >> 32)
+		if id == 0 {
+			return 0, fmt.Errorf("host-native transport: selector %d is not registered", selector)
+		}
+		if t.bindings[id].direct != nil {
+			return 0, fmt.Errorf("host-native transport: selector %d already has direct endpoint", selector)
+		}
+		if selector == ^uint32(0) {
+			break
+		}
+	}
+	if len(t.bindings) == int(^EndpointID(0)) {
+		return 0, fmt.Errorf("host-native transport: endpoint id space exhausted")
+	}
+	id := EndpointID(len(t.bindings))
+	t.bindings = append(t.bindings, endpointBinding{direct: endpoint})
+	for selector := start; selector <= end; selector++ {
+		offset := selector - start
+		t.routes[selector] = uint64(id)<<32 | uint64(offset)
+		if selector == ^uint32(0) {
+			break
+		}
+	}
+	return id, nil
 }
 
 // RegisterInterpreted admits an endpoint whose semantic transition is still
@@ -98,18 +138,18 @@ func (t *Transport) RegisterInterpreted(start, end uint32) (EndpointID, error) {
 
 func (t *Transport) register(start, end uint32, direct DirectEndpoint) (EndpointID, error) {
 	if start > end || uint64(end) >= uint64(len(t.routes)) {
-		return 0, fmt.Errorf("realization transport: invalid range %d..%d", start, end)
+		return 0, fmt.Errorf("host-native transport: invalid range %d..%d", start, end)
 	}
 	for address := start; address <= end; address++ {
 		if EndpointID(t.routes[address]>>32) != 0 {
-			return 0, fmt.Errorf("realization transport: selector %d already registered", address)
+			return 0, fmt.Errorf("host-native transport: selector %d already registered", address)
 		}
 		if address == ^uint32(0) {
 			break
 		}
 	}
 	if len(t.bindings) == int(^EndpointID(0)) {
-		return 0, fmt.Errorf("realization transport: endpoint id space exhausted")
+		return 0, fmt.Errorf("host-native transport: endpoint id space exhausted")
 	}
 	id := EndpointID(len(t.bindings))
 	t.bindings = append(t.bindings, endpointBinding{direct: direct})
@@ -130,7 +170,7 @@ func (t *Transport) register(start, end uint32, direct DirectEndpoint) (Endpoint
 // endpoint.
 func (t *Transport) Unregister(id EndpointID) error {
 	if id == 0 || int(id) >= len(t.bindings) {
-		return fmt.Errorf("realization transport: invalid endpoint id %d", id)
+		return fmt.Errorf("host-native transport: invalid endpoint id %d", id)
 	}
 	found := false
 	for selector, route := range t.routes {
@@ -140,14 +180,14 @@ func (t *Transport) Unregister(id EndpointID) error {
 		}
 	}
 	if !found {
-		return fmt.Errorf("realization transport: endpoint id %d is not registered", id)
+		return fmt.Errorf("host-native transport: endpoint id %d is not registered", id)
 	}
 	t.bindings[id] = endpointBinding{}
 	return nil
 }
 
 // Transfer executes the canonical admitted transport mechanic. The caller owns
-// selector-width admission; combined machine realizations already operate on
+// selector-width admission; combined host-native implementations already operate on
 // fixed-width selectors and therefore do not pay a redundant range/type check
 // on every transfer.
 func (t *Transport) Transfer(selector uint32, packet Word) Outcome {

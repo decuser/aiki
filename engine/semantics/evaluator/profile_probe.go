@@ -170,15 +170,24 @@ func (p *ProfileProbe) userFunctionNode(fn *value.Function) observe.NodeID {
 }
 
 func (p *ProfileProbe) primitiveNode(fn value.Callable) observe.NodeID {
-	primitive, ok := fn.(hal.ProfilePrimitive)
-	if !ok {
+	if primitive, ok := fn.(hal.ProfilePrimitive); ok {
+		ordinal := primitive.ProfilePrimitiveOrdinal()
+		if ordinal == 0 || int(ordinal) >= len(p.primitiveNodes) {
+			return 0
+		}
+		return p.primitiveNodes[ordinal]
+	}
+	dynamic, ok := fn.(hal.ProfileDynamicCallable)
+	if !ok || p == nil || p.registry == nil {
 		return 0
 	}
-	ordinal := primitive.ProfilePrimitiveOrdinal()
-	if ordinal == 0 || int(ordinal) >= len(p.primitiveNodes) {
-		return 0
+	token := p.registry.Token()
+	if id, ok := dynamic.ProfileNodeBinding(token); ok {
+		return observe.NodeID(id)
 	}
-	return p.primitiveNodes[ordinal]
+	id := p.registry.Register(dynamic.ProfileNodeSpec())
+	dynamic.SetProfileNodeBinding(token, uint32(id))
+	return id
 }
 
 func (p *ProfileProbe) calleeNode(fn value.Value) observe.NodeID {

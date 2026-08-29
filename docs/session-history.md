@@ -3748,3 +3748,158 @@ coverage; those additions require their own parity-first cut.
 - Exact next action: run authoritative user `make validate`. If it passes, Cut 6
   and the optimized-UNIBUS tranche are GATED; any further controller/polling
   optimization should be proposed as a separate tranche from this evidence.
+
+## 2026-08-28 — Experiment 005 performance tranche Cut 1: TM11 control-plane query
+
+- Resumed from supplied baseline `aefe5d6` using user-supplied `aiki15`
+  (`v0.4.0-alpha-15-gaefe5d6`). Repository inspection corrected one stale handoff
+  premise: current `emulator.ai` uses a 256-instruction run quantum, not 030000.
+- Reproduced the short real-V6 `tmrk 0 / 100 / 1` timed profile before editing:
+  9,198,630 calls, 26.493 s profiled elapsed on this host, exact result of one RK
+  write / 512 RK output bytes / tape record 163. The dominant operational edge was
+  `_service_tm11_interrupt -> tm11.status`: 3,238 calls and ~10.106 s inclusive;
+  `cpu_run -> _service_tm11_interrupt` accounted for ~9.643 s.
+- Actual controller state already owns the needed facts as `sm.irq(state)` and
+  `sm.last_function(state)`. Added TM11 operational queries `interrupt_request`
+  and `current_function`; these do not refresh TU10 transport state or construct
+  the full presentation/status record. Machine interrupt synchronization/service
+  and TM completion dispatch now use those controller-owned queries. Public
+  `tm11_status` remains unchanged for observation/presentation.
+- Post-change short timed profile remains exact and falls to 4,005,113 calls and
+  11.525 s profiled elapsed. `_service_tm11_interrupt -> interrupt_request` is
+  ~35.99 ms inclusive and `cpu_run -> _service_tm11_interrupt` ~62.51 ms.
+  This confirms the status-construction control-plane seam, not a modeled device
+  transfer, was responsible for most of the removed cost.
+- Validation: modified files lint clean; TM11 suite 328/328 PASS, including a new
+  direct-query witness; top-level `console_integration_test.ai` and
+  `machine_configuration_test.ai` execute successfully; real-V6 short `tmrk`
+  witness passes. A broad Experiment-005 test invocation was attempted twice and
+  exceeded this environment's command window with no observed failures before
+  timeout, so it is not claimed as a full pass.
+- New profile top edge is `_service_rk11_interrupt -> rk11.status`: 3,073 calls,
+  ~1.817 s inclusive. Exact next action after user gate is a separate small cut
+  inspecting RK11's actual state ownership and replacing only operational full
+  status construction if the source supports the same correction.
+
+## 2026-08-28 — Performance tranche Cut 2 GATED; host-native ownership corrected
+
+- User gated the host-native ownership cut after the follow-up `machinevalue.Provider`
+  store-FFI correction built and passed in the authoritative environment.
+- Generic runtime now exposes host-native binding/transport machinery without PDP-11,
+  UNIBUS, TM11, RK11, KT11, or Experiment-005 names. The concrete Go host-native
+  accelerated realization lives under `experiments/005-pdp11-40/hostnative/pdp11`;
+  `cmd/hostnative/linked.go` is the explicit static-link assembly point.
+- One-time `hostnative.bind(implementation, operation)` preserves direct resolved Go
+  callables on the hot path; no per-call string/provider lookup was introduced.
+- Exact next action: resume measured performance work toward the tranche-wide 10x goal.
+
+## 2026-08-28 — Performance tranche Cut 3 GATED
+
+- Fresh gated-Cut-1 profile measured 7.679 s / 4,005,113 calls on this host for the
+  exact short real-V6 `tmrk 0 / 100 / 1` witness.
+- Replaced operational presentation reads with owner-state reads: RK11 interrupt
+  service now uses `rk11.interrupt_request`, and machine interrupt arbitration uses
+  `processor.interrupt_level` instead of constructing full RK11/CPU status records.
+- That change alone reduced the witness to 5.097 s / 3,298,354 calls with exact
+  output preserved.
+- Host-native endpoint-yield analysis counted the actual guest I/O accesses: KL11
+  RCSR 777560 dominated (1,343), TM11 MTC/MTS/MTBRC/MTCMA accounted for 1,141,
+  KL11 remaining registers 117, and RK11 only five. Thus the remaining endpoint
+  seam is KL11/TM11, not RK11.
+- Added `unibus.service_endpoint`: when the host-native bus has already routed and
+  owns the architectural handshake, the wrapper executes only the selected Aiki
+  slave semantic transition instead of replaying a second Aiki UNIBUS transaction.
+  The host-native CPU resume completes the architectural bus transaction.
+- With both Cut-3 corrections, the same witness is 4.532 s / 2,926,244 calls,
+  exact result one RK write / 512 RK output bytes / tape record 163. Relative to
+  the original 26.493 s profiled baseline on this host, cumulative improvement is
+  about 5.8x; the tranche-wide goal remains 10x.
+- Focused RK11/KD11-A/UNIBUS tests: 148/148 PASS. `aiki15 test ./...` was also
+  attempted and reached the Experiment-005 KD11-A suite with no observed failure
+  before the environment's five-minute timeout; no full-suite pass is claimed.
+- Exact next action after user gate: reprofile and attack the remaining measured
+  KL11/TM11 semantic endpoint cost and broad per-pump synchronization, without
+  adding machine-specific language/runtime concepts.
+
+## 2026-08-28 — Performance tranche Cut 4 implementation complete; user gate pending
+
+- User gated Cut 3. Fresh Cut-3 short real-V6 `tmrk 0 / 100 / 1` timed profile
+  measured 4.850 s / 2,926,244 calls on this host with exact output preserved.
+- The next repeated cost was run-boundary synchronization: 3,072 host-native CPU
+  entries reconstructed full UNIBUS/core/CPU/KT11-D presentation status on input
+  and then projected realization state back on output. Input/output synchronization
+  together accounted for about 1.46 s inclusive in the profile.
+- Added component-owned operational synchronization views for UNIBUS, core memory,
+  KD11-A control state, and KT11-D. These preserve the exact admitted snapshot
+  shapes while reading the owning semantic stores directly; ordinary `status()`
+  remains the presentation/diagnostic API. No engine or host-native registry
+  mechanism changed.
+- Added `hostnative_sync_test.ai` parity witnesses proving each operational view is
+  exactly equal to ordinary status on initial and mutated component state.
+- Final short witness remains exact and measures 4.033 s / 2,771,152 calls on this
+  host. Relative to the original 26.493 s profiled baseline this is about 6.5x
+  cumulative; the tranche-wide target remains 10x and is not yet satisfied.
+- Exact next action after user gate: reprofile and attack the remaining measured
+  interpreted endpoint cost, dominated by TM11 and KL11, while keeping all
+  machine-specific acceleration inside Experiment 005 and adding no machine-specific
+  engine concepts.
+
+## 2026-08-28 — Performance tranche Cut 4 GATED; Cut 5 implementation complete, user gate pending
+
+- User passed and gated Cut 4 after the typed-machine-word correction to
+  `hostnative_sync_test.ai`; the operational synchronization implementation itself
+  required no product-code repair.
+- Cut-4 exact short witness was 4.033 s / 2,771,152 calls on this host, about 6.5x
+  cumulative versus the original 26.493 s profile. The 10x tranche target remains
+  active.
+- The next measured endpoint seam was overwhelmingly TM11 and KL11 polling. Cut 5
+  therefore admits only semantically pure device reads into the Experiment-005
+  host-native PDP-11 realization; no PDP-specific code or operation was added to
+  `engine/`.
+- TM11 DATI/DATIP reads of MTS/MTC/MTBRC/MTCMA/MTD/MTRD are realized from a mirror
+  of the authoritative `tm11_state`. KL11 TKS/TPS status reads (and load-only TPB
+  zero reads) are realized from `kl11_state`; TKB remains interpreted because its
+  read clears DONE/request. All device writes remain interpreted Aiki transitions.
+- The provider caches the Aiki state-list identity, so unchanged TM11/KL11 state is
+  not reparsed on each CPU pump. Interpreted accesses that can mutate either state
+  refresh the corresponding mirror before `cpu_resume`.
+- Host-native package tests cover TM11 register composition/odd-byte behavior,
+  KL11 pure-versus-side-effecting read classification, and end-to-end bus routing
+  proving TM11/TKS complete directly while TKB still yields.
+- Full V6 timing for Cut 5 must be taken with the newly built current `aiki`; the
+  supplied `aiki15` predates the generic `hostnative.bind` boundary and cannot run
+  this source. User `make validate` and the short/long `tmrk` measurements remain
+  the authoritative gate.
+
+## 2026-08-29 — Performance tranche Cut 6B GATED; Cut 7 implementation complete, user gate pending
+
+- User passed and gated Cut 6B. Explicitly wiring Experiment-005 implementation
+  surfaces from the pure-Aiki `bits/native` reference to the existing generic
+  `bits/ffi` realization reduced the authoritative long `tmrk 1 / 101 / 3999`
+  run from 63.486 s real / 62.724 s profiled elapsed to 35.366 s real /
+  34.609 s profiled elapsed, while preserving exactly 3,999 RK writes,
+  2,047,488 RK output bytes, and tape record 4,162. Semantic calls fell from
+  53.181M to 33.204M. This was generic substrate acceleration, not migration of
+  PDP-11 device semantics into Go.
+- The new long profile exposes repeated machine-composition discovery as the next
+  clean seam: `has_device` is entered 818,288 times from operational service,
+  synchronization, and interrupt paths, repeatedly deriving a fixed configuration
+  fact from the descriptive admitted-device list.
+- Cut 7 keeps `M_ADMITTED` as the single owner of configuration. Slot 0 remains
+  the ordered public admitted-device list; fixed slots 1-8 cache presence for
+  KW11-L, KL11, KT11-D, RK11, TM11, PC11, LP11, and VT52. `_admit` and `_unadmit`
+  update both representations atomically at the same semantic configuration
+  boundary.
+- All constant-device operational checks now read the owned fixed flag directly.
+  The generic public `has_device(machine, name)` remains available and resolves a
+  dynamic name to the same owned flags; only `add_device` and `remove_device`
+  retain dynamic-name use in `machine.ai`.
+- No machine field was added, no engine/runtime code changed, no PDP-11 semantics
+  moved to Go, and the CPU run quantum is unchanged. `machine.ai` formats and
+  lints cleanly with the supplied compatibility binary. Full machine execution
+  cannot be run with `aiki15` because that binary predates `hostnative.bind`;
+  current-binary `make validate` and long `tmrk` remain the authoritative gate.
+- Exact next action after user gate: reprofile the long witness. If resolved
+  composition removes the expected `has_device` edges, attack the still-measured
+  realization synchronization ceremony by state-change ownership rather than by
+  increasing the multi-instruction pump.

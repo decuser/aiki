@@ -1,4 +1,4 @@
-package realization
+package hostnative
 
 import (
 	"testing"
@@ -143,5 +143,46 @@ func TestTransportUnregisterRestoresMiss(t *testing.T) {
 	got := transport.Transfer(11, 7)
 	if got.Endpoint != 0 || got.Packet != 18 || misses != 1 {
 		t.Fatalf("miss = %+v misses=%d", got, misses)
+	}
+}
+
+func TestTransportReplaceDirectRefinesInterpretedRange(t *testing.T) {
+	transport, err := NewTransport(8, func(offset uint32, packet Word) Word { return 0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.RegisterInterpreted(100, 119); err != nil {
+		t.Fatal(err)
+	}
+	id, err := transport.ReplaceDirect(104, 107, func(offset uint32, packet Word) Word {
+		return Word(0x1000 + offset)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := transport.Transfer(103, 7); !out.Yield {
+		t.Fatalf("selector 103 no longer interpreted: %+v", out)
+	}
+	if out := transport.Transfer(105, 7); out.Yield || out.Endpoint != id || out.Offset != 1 || out.Packet != 0x1001 {
+		t.Fatalf("replacement route = %+v", out)
+	}
+	if out := transport.Transfer(108, 7); !out.Yield {
+		t.Fatalf("selector 108 no longer interpreted: %+v", out)
+	}
+}
+
+func TestTransportReplaceDirectRejectsMissAndDirectRoutes(t *testing.T) {
+	transport, err := NewTransport(8, func(offset uint32, packet Word) Word { return 0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.ReplaceDirect(10, 11, func(uint32, Word) Word { return 0 }); err == nil {
+		t.Fatal("replacement of miss routes accepted")
+	}
+	if _, err := transport.RegisterDirect(20, 21, func(uint32, Word) Word { return 0 }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.ReplaceDirect(20, 21, func(uint32, Word) Word { return 0 }); err == nil {
+		t.Fatal("replacement of direct routes accepted")
 	}
 }

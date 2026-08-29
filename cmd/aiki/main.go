@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "aiki/cmd/hostnative"
 	"errors"
 	"flag"
 	"fmt"

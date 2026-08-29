@@ -2,11 +2,10 @@ package substrate
 
 import (
 	"aiki/engine/runtime/hal"
+	"aiki/engine/runtime/machinevalue"
 	"aiki/engine/semantics/value"
 	"math/big"
 )
-
-const machineProvider = "machine/ffi"
 
 func exactNonNegative(args []value.Value, name string, max uint64) (uint64, value.Value) {
 	if len(args) != 1 {
@@ -27,35 +26,16 @@ func exactNonNegative(args []value.Value, name string, max uint64) (uint64, valu
 }
 
 func machineValue(v value.Value, kind, name string) (uint32, value.Value) {
-	o, ok := v.(*value.Opaque)
-	if !ok || o.Provider != machineProvider || o.Kind != kind {
+	bits, ok := machinevalue.Bits(v, kind)
+	if !ok {
 		return 0, value.NewFault("%s: expected opaque machine value", name)
 	}
-	return o.Bits, nil
+	return bits, nil
 }
 
-var machineBytes [1 << 8]value.Opaque
-var machineWords [1 << 16]value.Opaque
-var machineAddrs [1 << 18]value.Opaque
-
-func init() {
-	for i := range machineBytes {
-		machineBytes[i] = value.Opaque{Provider: machineProvider, Kind: "byte", Bits: uint32(i)}
-	}
-	for i := range machineWords {
-		machineWords[i] = value.Opaque{Provider: machineProvider, Kind: "word", Bits: uint32(i)}
-	}
-	for i := range machineAddrs {
-		machineAddrs[i] = value.Opaque{Provider: machineProvider, Kind: "addr18", Bits: uint32(i)}
-	}
-}
-
-// Fixed-width machine values are finite domains. Interning them avoids turning
-// every register read, address calculation, bit operation, and memory fetch into
-// a heap allocation while preserving the opaque Aiki boundary exactly.
-func newWord(v uint32) value.Value   { return &machineWords[v&0xffff] }
-func newByte(v uint32) value.Value   { return &machineBytes[v&0xff] }
-func newAddr18(v uint32) value.Value { return &machineAddrs[v&0x3ffff] }
+func newWord(v uint32) value.Value   { return machinevalue.Word(v) }
+func newByte(v uint32) value.Value   { return machinevalue.Byte(v) }
+func newAddr18(v uint32) value.Value { return machinevalue.Addr18(v) }
 
 func halMachineWord(args []value.Value, ctx *hal.EvalContext) value.Value {
 	v, f := exactNonNegative(args, "machine.word", 0xffff)
@@ -83,7 +63,7 @@ func halMachineToNumber(args []value.Value, ctx *hal.EvalContext) value.Value {
 		return value.NewFault("machine.number: want 1 argument")
 	}
 	o, ok := args[0].(*value.Opaque)
-	if !ok || o.Provider != machineProvider {
+	if !ok || o.Provider != machinevalue.Provider {
 		return value.NewFault("machine.number: expected opaque machine value")
 	}
 	return value.NewNumberFromBigInt(new(big.Int).SetUint64(uint64(o.Bits)))
@@ -94,7 +74,7 @@ func halMachineSame(args []value.Value, ctx *hal.EvalContext) value.Value {
 	}
 	a, aok := args[0].(*value.Opaque)
 	b, bok := args[1].(*value.Opaque)
-	if !aok || !bok || a.Provider != machineProvider || b.Provider != machineProvider {
+	if !aok || !bok || a.Provider != machinevalue.Provider || b.Provider != machinevalue.Provider {
 		return value.NewFault("machine.same: expected opaque machine values")
 	}
 	if a.Kind == b.Kind && a.Bits == b.Bits {
@@ -559,7 +539,7 @@ func halMachineZero(args []value.Value, ctx *hal.EvalContext) value.Value {
 		return value.NewFault("machine.zero: want 1 argument")
 	}
 	o, ok := args[0].(*value.Opaque)
-	if !ok || o.Provider != machineProvider {
+	if !ok || o.Provider != machinevalue.Provider {
 		return value.NewFault("machine.zero: expected opaque machine value")
 	}
 	if o.Bits == 0 {
@@ -572,7 +552,7 @@ func halMachineNegative(args []value.Value, ctx *hal.EvalContext) value.Value {
 		return value.NewFault("machine.negative: want 1 argument")
 	}
 	o, ok := args[0].(*value.Opaque)
-	if !ok || o.Provider != machineProvider {
+	if !ok || o.Provider != machinevalue.Provider {
 		return value.NewFault("machine.negative: expected opaque machine value")
 	}
 	var mask uint32
@@ -639,7 +619,7 @@ func halMachineAddrGENumber(args []value.Value, ctx *hal.EvalContext) value.Valu
 
 func machineScalar(v value.Value, name string) (*value.Opaque, value.Value) {
 	o, ok := v.(*value.Opaque)
-	if !ok || o.Provider != machineProvider || (o.Kind != "word" && o.Kind != "byte") {
+	if !ok || o.Provider != machinevalue.Provider || (o.Kind != "word" && o.Kind != "byte") {
 		return nil, value.NewFault("%s: expected opaque machine byte or word", name)
 	}
 	return o, nil

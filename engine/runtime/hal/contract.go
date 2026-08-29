@@ -105,6 +105,17 @@ type ProfileNamed interface {
 	ProfileName() string
 }
 
+// ProfileDynamicCallable lets a callable created by a generic provider binding
+// participate in the profiling network without requiring a statically named
+// language primitive. Registration is off the hot path; the callable caches one
+// NodeID per profiling identity space.
+type ProfileDynamicCallable interface {
+	ProfileNamed
+	ProfileNodeSpec() observe.NodeSpec
+	ProfileNodeBinding(registryToken uint32) (uint32, bool)
+	SetProfileNodeBinding(registryToken, nodeID uint32)
+}
+
 // ProfilePrimitive is implemented by registered runtime primitives. The
 // ordinal is assigned once from the authoritative primitive catalog during
 // runtime registration so profiling dispatch can identify primitives without

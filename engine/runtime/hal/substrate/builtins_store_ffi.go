@@ -2,6 +2,7 @@ package substrate
 
 import (
 	"aiki/engine/runtime/hal"
+	"aiki/engine/runtime/machinevalue"
 	"aiki/engine/semantics/value"
 )
 
@@ -84,7 +85,7 @@ func halFixedStoreSet(args []value.Value, ctx *hal.EvalContext) value.Value {
 		return f
 	}
 	o, ok := args[2].(*value.Opaque)
-	if !ok || o.Provider != machineProvider || o.Kind != s.Kind {
+	if !ok || o.Provider != machinevalue.Provider || o.Kind != s.Kind {
 		return value.NewFault("store/ffi.set: value does not match store kind")
 	}
 	s.FixedSet(i, o.Bits)

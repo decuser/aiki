@@ -1,6 +1,6 @@
 # PDP-11/40 UNIBUS Optimized Realization
 
-Status: ACTIVE — Cuts 0-5 GATED; Cut 6 implementation complete, awaiting user gate
+Status: COMPLETE — Cuts 0-6 GATED
 Date: 2026-08-27
 
 ## Purpose
@@ -481,7 +481,7 @@ Mechanical evidence on the local compatible toolchain:
 single INC R1 including real DATI fetch and final timing/accounting metadata: ~91-93 ns/instruction, 0 allocs
 1024 independently committed instructions: ~91-93 ns/instruction
 all 65,536 instruction words remain inside the realization
-engine/runtime/realization/... focused tests: PASS
+engine/runtime/hostnative/... focused tests: PASS
 ```
 
 The direct run loop is not a speculative batch: every instruction is committed
@@ -598,7 +598,7 @@ Gate:
 - no regression in TM11 or CPU transport users;
 - user `make validate`.
 
-### Cut 6 — endpoint generality, stepping, and cleanup — IMPLEMENTATION COMPLETE, USER GATE PENDING
+### Cut 6 — endpoint generality, stepping, and cleanup — GATED
 
 Purpose: finish the architecture instead of leaving a new layer beside the old
 one.
@@ -649,6 +649,24 @@ Gate:
 - full Experiment-005 focused evidence;
 - user `make validate`;
 - operator acceptance of monitorability and practical runtime.
+
+### Post-gate host-native ownership invariant
+
+The accelerated host-native realization is machine-specific implementation, not
+language semantics. PDP-11/40, UNIBUS, KT11-D, TM11, and RK11 Go code belongs
+with Experiment 005 under `experiments/005-pdp11-40/hostnative/`. The engine owns
+only generic host-native mechanics: one-time implementation binding, fixed-width
+machine values, endpoint transport, and profiling identity.
+
+Implementation and operation names are resolved during composition. The resulting
+Aiki callable retains the concrete Go function value; steady-state execution
+performs no implementation-name lookup, string dispatch, reflection, or generic
+operation switch. Static Go linking is assembled outside `engine/`; this does not
+make a concrete host-native implementation part of the language/runtime contract.
+
+Hard invariant for subsequent work: no new machine-specific concept or name is
+added under `engine/`. A concrete host-native realization may remain aggressively
+specialized and fast inside its owning experiment.
 
 ## Hard stop conditions
 

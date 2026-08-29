@@ -66,6 +66,7 @@ var stdlibModulePolicies = []StdlibModulePolicy{
 	{Module: "io", Role: RoleRuntimeCapability, Realization: RealizationIntrinsic},
 	{Module: "store", Role: RoleRuntimeCapability, Realization: RealizationIntrinsic},
 	{Module: "machine/ffi", Role: RoleRuntimeCapability, Realization: RealizationFFI},
+	{Module: "hostnative/ffi", Role: RoleInternal, Realization: RealizationFFI},
 	{Module: "store/ffi", Role: RoleRuntimeCapability, Realization: RealizationFFI},
 
 	// Host-mediated facilities. path intentionally composes portable Aiki code
