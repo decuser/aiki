@@ -40,4 +40,5 @@ if allow:
     for rel in sorted(changed_allowed):
         print(f"  approved: {rel}")
 else:
-    print("PASS: 395 frozen baseline witness files unchanged")
+    count = sum(1 for line in manifest.read_text().splitlines() if line and not line.startswith("#"))
+    print(f"PASS: {count} frozen baseline witness files unchanged")

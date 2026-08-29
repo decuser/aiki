@@ -176,7 +176,7 @@ directly, for example:
 ```text
 aiki-cut12-overlay/
     engine/
-    experiments/
+    test/
     lib/
     docs/
 ```

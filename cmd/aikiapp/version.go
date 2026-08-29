@@ -1,3 +1,3 @@
-package main
+package aikiapp
 
 var Version = "dev"

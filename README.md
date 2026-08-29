@@ -188,14 +188,11 @@ See `docs/testing.md` before updating gold files and `docs/adding-to-aiki.md` be
 
 ## Experiments
 
-Aiki distributes reproducible empirical investigations separately from the automated validation suite. New experiments are normally created out of tree while taking their sequence number from the running distribution:
-
-```bash
-cd /path/to/scratch
-aiki experiment new "Profiler calibration"
-```
-
-The command reads the next number from the distribution's `experiments/` directory but creates the numbered experiment directory in the caller's current working directory. Each experiment separates procedure and materials (`experiment/`), raw observations (`results/`), and interpretation (`analyses/`). The generated runner logs each run into `results/`. Finished experiments are promoted into `experiments/` manually. See `experiments/README.md` for the experiment contract.
+The long-running empirical and machine-reconstruction work now lives in the
+separate `aiki-experiments` repository. It intentionally consumes Aiki from
+outside this source tree and serves as an independent integration/regression
+surface. The Aiki distribution itself contains the language, runtime, libraries,
+tools, and core validation suite; it no longer ships experiment collections.
 
 ## Editor Support
 
@@ -237,7 +234,6 @@ engine/runtime/          HAL, prelude, runtime support
 lib/                     Aiki library packages
 extra/samples/           example programs
 extra/editors/           editor support
-experiments/              reproducible empirical investigations
 test/                    tests and expected outputs
 docs/                    design and contributor notes
 ai/                      gated engineering record

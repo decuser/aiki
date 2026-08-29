@@ -166,10 +166,11 @@ separate runtime coverage accountant.
 Coverage reporting keeps portable coordinates separate from repository policy.
 `engine/coverage` knows files, lexical functions, modules/libraries, layers, and
 static sites. The `aiki test` command may classify this repository's paths into
-report populations such as supported libraries, experiments, examples, and
+report populations such as supported libraries, examples, and
 auxiliary material. Those labels are not profiling-network identity and are not
-assumed to exist in other codebases. Experiments and examples remain reportable
-coverage evidence without defining the supported-library headline.
+assumed to exist in other codebases. External consumers, including the separate
+Aiki experiments repository, may apply their own coverage population policy. Examples
+in this repository remain reportable evidence without defining the supported-library headline.
 
 `aiki enginesmoke --coverage` remains a separate structural question. It checks
 whether grammar productions are exercised by the structural engine specimens;

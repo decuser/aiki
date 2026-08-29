@@ -157,8 +157,6 @@ func printCoverage(report coverage.Report, view string) {
 
 		fmt.Fprintln(os.Stdout, "\nSupported libraries")
 		printRollups("", supportedLibraryCoverage(report))
-		fmt.Fprintln(os.Stdout, "\nExperiments")
-		printRollups("", experimentCoverage(report))
 		return
 	}
 
@@ -190,8 +188,6 @@ func coverageScope(file string) string {
 		switch part {
 		case "lib":
 			return "supported"
-		case "experiments":
-			return "experiments"
 		case "extra":
 			if i+1 < len(parts) && (parts[i+1] == "samples" || parts[i+1] == "examples") {
 				return "examples"
@@ -209,24 +205,6 @@ func supportedLibraryCoverage(report coverage.Report) []coverage.Rollup {
 	return report.Rollup(
 		func(line coverage.LineRecord) string { return line.Module },
 		func(line coverage.LineRecord) bool { return coverageScope(line.File) == "supported" },
-	)
-}
-
-func experimentName(file string) string {
-	p := filepath.ToSlash(filepath.Clean(file))
-	parts := strings.Split(p, "/")
-	for i, part := range parts {
-		if part == "experiments" && i+1 < len(parts) {
-			return parts[i+1]
-		}
-	}
-	return ""
-}
-
-func experimentCoverage(report coverage.Report) []coverage.Rollup {
-	return report.Rollup(
-		func(line coverage.LineRecord) string { return experimentName(line.File) },
-		func(line coverage.LineRecord) bool { return coverageScope(line.File) == "experiments" },
 	)
 }
 

@@ -1,7 +1,7 @@
-.PHONY: build clean dist dist-linux-amd64 dist-windows-amd64 distcheck baseline run test fmt fmt-all lint lint-all treecheck historycheck check check-all bless validate-lang validate-all smoke smoke-all smokegold visual aikitest aikitest-all runsamples enginesmoke enginesmoke-all enginesmokegold enginecoverage enginecoverage-all conformance selfhost rigorous fuzz hooks profilesweep intrinsicgate intrinsiccpugate install-xed-plugin uninstall-xed-plugin install-vscode-plugin uninstall-vscode-plugin
+.PHONY: build clean dist dist-linux-amd64 dist-windows-amd64 distcheck baseline run test fmt fmt-all lint lint-all treecheck historycheck check check-all bless validate-lang validate-all smoke smoke-all smokegold visual aikitest aikitest-all runsamples enginesmoke enginesmoke-all enginesmokegold enginecoverage enginecoverage-all conformance selfhost rigorous fuzz hooks profilesweep intrinsicgate install-xed-plugin uninstall-xed-plugin install-vscode-plugin uninstall-vscode-plugin
 
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
-LDFLAGS := -ldflags "-X main.Version=$(VERSION)"
+LDFLAGS := -ldflags "-X aiki/cmd/aikiapp.Version=$(VERSION)"
 
 DIST_PARENT ?= $(abspath ..)
 
@@ -38,7 +38,7 @@ clean:
 	rm -f "$(BASELINE_ARCHIVE)"
 
 # Build all supported Alpha distributions beside the source tree.
-# Linux and Windows receive the same library/experiment payload; only the
+# Linux and Windows receive the same language/library payload; only the
 # executable differs.
 dist: dist-linux-amd64 dist-windows-amd64
 
@@ -53,7 +53,6 @@ dist-linux-amd64:
 	GOOS=linux GOARCH=amd64 go build -o "$(LINUX_DIST_DIR)/aiki-canvas" ./cmd/aiki-canvas; \
 	cp LICENSE README.md "$(LINUX_DIST_DIR)/"; \
 	cp -R lib "$(LINUX_DIST_DIR)/lib"; \
-	cp -R experiments "$(LINUX_DIST_DIR)/experiments"; \
 	if [ -d vendor ]; then cp -R vendor "$(LINUX_DIST_DIR)/vendor"; fi; \
 	tar -C "$(DIST_PARENT)" -czf "$(LINUX_DIST_ARCHIVE)" "$(LINUX_DIST_NAME)"; \
 	echo "$(LINUX_DIST_DIR)"; \
@@ -70,7 +69,6 @@ dist-windows-amd64:
 	GOOS=windows GOARCH=amd64 go build -o "$(WINDOWS_DIST_DIR)/aiki-canvas.exe" ./cmd/aiki-canvas; \
 	cp LICENSE README.md "$(WINDOWS_DIST_DIR)/"; \
 	cp -R lib "$(WINDOWS_DIST_DIR)/lib"; \
-	cp -R experiments "$(WINDOWS_DIST_DIR)/experiments"; \
 	if [ -d vendor ]; then cp -R vendor "$(WINDOWS_DIST_DIR)/vendor"; fi; \
 	tar -C "$(DIST_PARENT)" -czf "$(WINDOWS_DIST_ARCHIVE)" "$(WINDOWS_DIST_NAME)"; \
 	echo "$(WINDOWS_DIST_DIR)"; \
@@ -84,7 +82,6 @@ distcheck: dist
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
 	tar -xzf "$(LINUX_DIST_ARCHIVE)" -C "$$tmp"; \
-	test -f "$$tmp/$(LINUX_DIST_NAME)/experiments/README.md" || { echo "distcheck: experiments collection missing from Linux archive" >&2; exit 1; }; \
 	mkdir -p "$$tmp/work/one" "$$tmp/work/two"; \
 	printf '%s\n' 'package decoy' > "$$tmp/work/one/decoy.ai"; \
 	printf '%s\n' 'package decoy' > "$$tmp/work/two/decoy.ai"; \
@@ -92,13 +89,6 @@ distcheck: dist
 	cd "$$tmp/work"; \
 	PATH="$$tmp/$(LINUX_DIST_NAME):$$PATH" aiki check.ai > output.txt; \
 	grep -qx '6' output.txt; \
-	created=$$(PATH="$$tmp/$(LINUX_DIST_NAME):$$PATH" aiki experiment new "Distribution probe" | sed -n 's/^created //p'); \
-	test -n "$$created"; \
-	test -f "$$created/README.md"; \
-	test -f "$$created/experiment/PROCEDURE.md"; \
-	test -x "$$created/experiment/run.sh"; \
-	test -d "$$created/results"; \
-	test -d "$$created/analyses"; \
 	test -x "$$tmp/$(LINUX_DIST_NAME)/aiki-canvas" || { echo "distcheck: Linux archive missing aiki-canvas" >&2; exit 1; }; \
 	tar -tzf "$(WINDOWS_DIST_ARCHIVE)" | grep -qx "$(WINDOWS_DIST_NAME)/aiki.exe" || { echo "distcheck: Windows archive missing aiki.exe" >&2; exit 1; }; \
 	tar -tzf "$(WINDOWS_DIST_ARCHIVE)" | grep -qx "$(WINDOWS_DIST_NAME)/aiki-canvas.exe" || { echo "distcheck: Windows archive missing aiki-canvas.exe" >&2; exit 1; }; \
@@ -286,9 +276,6 @@ PROFILE_DIR ?= profile-out
 # Reproducible semantic/substrate profiling sweep. Not part of validation.
 intrinsicgate: build
 	./extra/profiling/state-machine-intrinsic-gate.sh
-
-intrinsiccpugate: build
-	./extra/profiling/kd11-intrinsic-gate.sh
 
 profilesweep: build
 	@extra/profiling/sweep.sh $(PROFILE_DIR)
