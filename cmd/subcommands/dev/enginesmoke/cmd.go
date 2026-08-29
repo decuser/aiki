@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"aiki/cmd/internal/targetresolve"
 	"aiki/engine"
 	"aiki/engine/runtime/hal/substrate"
 	"aiki/engine/runtime/prelude"
@@ -47,6 +48,7 @@ func Run(args []string) int {
 	fs.BoolVar(&check, "check", false, "compare to blessed .gold outputs")
 	fs.BoolVar(&coverage, "coverage", false, "require every grammar production to be exercised")
 	fs.StringVar(&grammarPath, "grammar", "", "override grammar path")
+	allTargets := fs.Bool("all", false, "include targets excluded by .aikiignore")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -61,7 +63,7 @@ func Run(args []string) int {
 		return 2
 	}
 
-	inputs, err := collectInputs(fs.Args())
+	inputs, err := collectInputsWithPolicy(fs.Args(), *allTargets)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "enginesmoke:", err)
 		return 1
@@ -238,46 +240,29 @@ func collectProductions(n *syntax.Node, g *grammar.Grammar, covered map[string]b
 }
 
 func collectInputs(args []string) ([]string, error) {
+	return collectInputsWithPolicy(args, false)
+}
+
+func collectInputsWithPolicy(args []string, all bool) ([]string, error) {
 	if len(args) == 0 {
 		args = []string{"."}
 	}
-	var out []string
-	seen := make(map[string]bool)
-	for _, root := range args {
-		if root == "./..." {
-			root = "."
-		}
-		info, err := os.Stat(root)
-		if err == nil && !info.IsDir() {
-			if strings.HasSuffix(root, "_engine.ai") {
-				abs := root
-				if !seen[abs] {
-					seen[abs] = true
-					out = append(out, abs)
-				}
-			}
-			continue
-		}
-		err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return nil
-			}
-			if strings.HasSuffix(path, "_engine.ai") {
-				if !seen[path] {
-					seen[path] = true
-					out = append(out, path)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+	var paths []string
+	var err error
+	if all {
+		paths, err = targetresolve.ResolveAll("enginesmoke", args, true)
+	} else {
+		paths, err = targetresolve.Resolve("enginesmoke", args, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_engine.ai") {
+			out = append(out, path)
 		}
 	}
-	sort.Strings(out)
 	return out, nil
 }
 

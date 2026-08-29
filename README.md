@@ -58,8 +58,14 @@ Development additionally requires Go 1.24 or later and `make`. From the Aiki
 repository:
 
 ```bash
-make validate
+make validate-lang
 ```
+
+`make validate-lang` is the routine language/runtime gate and honors normal CLI
+target policy. Use `make validate-all` for exhaustive applicable repository
+validation, including targets normally omitted by `.aikiignore`; use
+`make rigorous` for the exhaustive gate plus the expensive self-host and fuzz
+checks.
 
 Use `./aiki` when you specifically want the development build in the source
 tree. To generate the user distribution and prove that it runs independently of
@@ -158,18 +164,23 @@ forward(50)
 
 ## Developing Aiki
 
-Run the full read-only validation suite with:
+Run the routine language/runtime validation gate with:
 
 ```bash
-make validate
+make validate-lang
 ```
+
+Use `make validate-all` for exhaustive applicable repository validation and
+`make rigorous` for the exhaustive gate plus expensive/deep checks.
 
 Aiki distinguishes checking, blessing, and validation:
 
 ```bash
-make check      # correctness checks; never writes golds
-make bless      # after a verified intentional change, update blessed golds
-make validate   # check and compare against blessed golds; never writes them
+make check          # ordinary correctness checks; never writes golds
+make bless          # after a verified intentional change, update blessed golds
+make validate-lang  # routine language/runtime gate
+make validate-all   # exhaustive applicable repository gate
+make rigorous       # exhaustive gate plus expensive/deep checks
 ```
 
 See `docs/testing.md` before updating gold files and `docs/adding-to-aiki.md` before extending the implementation.

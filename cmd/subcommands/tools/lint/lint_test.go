@@ -11,7 +11,27 @@ import (
 	"aiki/engine/syntax/grammar"
 )
 
+func withDistributionRoot(t *testing.T) {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("cannot find distribution root at %s: %v", root, err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+}
+
 func TestLint_CheckFormatting(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	p1 := filepath.Join(dir, "a.ai")
 	// Unformatted: missing spaces and brace on next line.
@@ -260,6 +280,7 @@ func TestLintSelectChannelExprUsesOuterScope(t *testing.T) {
 }
 
 func TestRunFailsOnUndeclaredMalformedFile(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "bad.ai")
 	good := filepath.Join(dir, "good.ai")
@@ -275,6 +296,7 @@ func TestRunFailsOnUndeclaredMalformedFile(t *testing.T) {
 }
 
 func TestCheckFormattingSkipsDeclaredParseNegative(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	negative := filepath.Join(dir, "negative_smoke.ai")
 	good := filepath.Join(dir, "good.ai")
@@ -301,6 +323,7 @@ func TestCheckFormattingSkipsDeclaredParseNegative(t *testing.T) {
 }
 
 func TestExpandLintPathsRejectsNegativeMarkerOutsideSmokeFixture(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ordinary.ai")
 	if err := os.WriteFile(path, []byte("# @negative parse\nlet x =\n"), 0o644); err != nil {
@@ -312,6 +335,7 @@ func TestExpandLintPathsRejectsNegativeMarkerOutsideSmokeFixture(t *testing.T) {
 }
 
 func TestCheckFormattingReportsAllUndeclaredMalformedFiles(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	for _, name := range []string{"a.ai", "b.ai"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("let x =\n"), 0o644); err != nil {

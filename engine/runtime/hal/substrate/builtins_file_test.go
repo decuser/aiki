@@ -348,3 +348,27 @@ func TestFileWriteAtPatchesWithoutTruncating(t *testing.T) {
 		t.Fatalf("patched file: got %q, want %q", data, "abXYef")
 	}
 }
+
+func TestFileEntriesReturnsSortedNamesAndDirectoryBits(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "b-dir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a-file"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	result := halFileEntries([]value.Value{&value.String{Val: dir}}, nil)
+	entries, ok := result.(*value.List)
+	if !ok || len(entries.Elements) != 2 {
+		t.Fatalf("entries = %#v, want two-entry list", result)
+	}
+	first := entries.Elements[0].(*value.List)
+	second := entries.Elements[1].(*value.List)
+	if first.Shape != "entry" || first.Elements[0].(*value.String).Val != "a-file" || first.Elements[1] != value.FALSE {
+		t.Fatalf("first entry = %s", first.Inspect())
+	}
+	if second.Shape != "entry" || second.Elements[0].(*value.String).Val != "b-dir" || second.Elements[1] != value.TRUE {
+		t.Fatalf("second entry = %s", second.Inspect())
+	}
+}

@@ -4,10 +4,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
+	"aiki/cmd/internal/targetresolve"
 	"aiki/engine/language"
 	"aiki/engine/syntax"
 	"aiki/engine/syntax/grammar"
@@ -17,6 +17,7 @@ func Run(args []string) int {
 	fs := flag.NewFlagSet("tags", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	output := fs.String("o", "tags", "output tags file ('-' for stdout)")
+	allTargets := fs.Bool("all", false, "include targets excluded by .aikiignore")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -30,7 +31,7 @@ func Run(args []string) int {
 		return 1
 	}
 	svc := language.NewService(g)
-	files, err := expand(fs.Args())
+	files, err := expandWithPolicy(fs.Args(), *allTargets)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tags:", err)
 		return 1
@@ -74,47 +75,25 @@ func Run(args []string) int {
 	return 0
 }
 func expand(args []string) ([]string, error) {
-	seen := map[string]bool{}
-	var out []string
-	add := func(p string) {
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+	return expandWithPolicy(args, false)
+}
+
+func expandWithPolicy(args []string, all bool) ([]string, error) {
+	var paths []string
+	var err error
+	if all {
+		paths, err = targetresolve.ResolveAll("tags", args, true)
+	} else {
+		paths, err = targetresolve.Resolve("tags", args, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if strings.HasSuffix(path, ".ai") {
+			out = append(out, path)
 		}
 	}
-	for _, a := range args {
-		if a == "./..." || a == "..." {
-			a = "."
-		}
-		st, err := os.Stat(a)
-		if err != nil {
-			return nil, err
-		}
-		if !st.IsDir() {
-			if strings.HasSuffix(a, ".ai") {
-				add(filepath.Clean(a))
-			}
-			continue
-		}
-		err = filepath.WalkDir(a, func(p string, d os.DirEntry, e error) error {
-			if e != nil {
-				return e
-			}
-			if d.IsDir() {
-				if d.Name() == ".git" {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if strings.HasSuffix(p, ".ai") {
-				add(filepath.Clean(p))
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	sort.Strings(out)
 	return out, nil
 }

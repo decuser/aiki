@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 
+	"aiki/cmd/internal/targetresolve"
 	"aiki/engine/coverage"
 	"aiki/engine/observe"
 	"aiki/engine/runner"
@@ -32,6 +33,7 @@ func Run(args []string) int {
 	cover := fs.Bool("cover", false, "enable coverage analysis")
 	coverprofile := fs.String("coverprofile", "", "write coverage profile to file")
 	coverview := fs.String("coverview", "summary", "coverage view: summary, file, function, module, layer, scope")
+	allTargets := fs.Bool("all", false, "include targets excluded by .aikiignore")
 	fs.Parse(args)
 
 	if *coverprofile != "" {
@@ -47,7 +49,7 @@ func Run(args []string) int {
 		targets = []string{"."}
 	}
 
-	files, err := discoverTests(targets)
+	files, err := discoverTestsWithPolicy(targets, *allTargets)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aiki test:", err)
 		return 1
@@ -116,7 +118,7 @@ func Run(args []string) int {
 
 	if *cover {
 		hits := coverageHits
-		model, modelErr := buildCoverageModel(targets, hits)
+		model, modelErr := buildCoverageModelWithPolicy(targets, hits, *allTargets)
 		if modelErr != nil {
 			fmt.Fprintf(os.Stderr, "aiki test: coverage model: %v\n", modelErr)
 			return 1
@@ -247,7 +249,11 @@ func printRollup(name string, row coverage.Rollup) {
 // targets. The static side therefore includes wholly unexecuted source in the
 // requested scope without losing imported dependencies.
 func buildCoverageModel(targets []string, hits []observe.EvalSiteCount) (coverage.Model, error) {
-	sources, err := discoverCoverageSources(targets)
+	return buildCoverageModelWithPolicy(targets, hits, false)
+}
+
+func buildCoverageModelWithPolicy(targets []string, hits []observe.EvalSiteCount, all bool) (coverage.Model, error) {
+	sources, err := discoverCoverageSourcesWithPolicy(targets, all)
 	if err != nil {
 		return coverage.Model{}, err
 	}
@@ -294,51 +300,43 @@ func buildCoverageModel(targets []string, hits []observe.EvalSiteCount) (coverag
 }
 
 func discoverCoverageSources(targets []string) (map[string]bool, error) {
-	out := make(map[string]bool)
+	return discoverCoverageSourcesWithPolicy(targets, false)
+}
+
+func discoverCoverageSourcesWithPolicy(targets []string, all bool) (map[string]bool, error) {
+	coverageTargets := make([]string, 0, len(targets))
 	for _, target := range targets {
-		if target == "./..." {
-			target = "."
+		if strings.HasSuffix(target, "/...") || strings.HasSuffix(target, string(filepath.Separator)+"...") || target == "..." {
+			coverageTargets = append(coverageTargets, target)
+			continue
 		}
 		info, err := os.Stat(target)
 		if err != nil {
 			return nil, err
 		}
-		root := target
-		if !info.IsDir() {
-			root = filepath.Dir(target)
+		if info.IsDir() {
+			coverageTargets = append(coverageTargets, target)
+		} else {
+			coverageTargets = append(coverageTargets, filepath.Join(filepath.Dir(target), "..."))
 		}
-		err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				if path != root && skipCoverageDir(path) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if coverableSourcePath(path) {
-				out[path] = true
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+	}
+	var paths []string
+	var err error
+	if all {
+		paths, err = targetresolve.ResolveAll("test", coverageTargets, true)
+	} else {
+		paths, err = targetresolve.Resolve("test", coverageTargets, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool)
+	for _, path := range paths {
+		if coverableSourcePath(path) {
+			out[path] = true
 		}
 	}
 	return out, nil
-}
-
-func skipCoverageDir(path string) bool {
-	p := filepath.ToSlash(filepath.Clean(path))
-	parts := strings.Split(p, "/")
-	for _, part := range parts {
-		switch part {
-		case ".git", "ai", "test":
-			return true
-		}
-	}
-	return false
 }
 
 func coverableSourcePath(path string) bool {
@@ -346,8 +344,11 @@ func coverableSourcePath(path string) bool {
 		return false
 	}
 	p := filepath.ToSlash(filepath.Clean(path))
-	if strings.Contains(p, "/test/") || strings.HasPrefix(p, "test/") {
-		return false
+	parts := strings.Split(p, "/")
+	for _, part := range parts {
+		if part == ".git" || part == "ai" || part == "test" {
+			return false
+		}
 	}
 	if strings.HasSuffix(p, "engine/runtime/prelude/prelude.ai") {
 		return false
@@ -382,32 +383,24 @@ func writeCoverageProfile(path string, hits map[string]map[int]int64) error {
 }
 
 func discoverTests(targets []string) ([]string, error) {
-	var files []string
-	for _, target := range targets {
-		if target == "./..." {
-			target = "."
-		}
-		if strings.HasSuffix(target, "_test.ai") {
-			if _, err := os.Stat(target); err != nil {
-				return nil, fmt.Errorf("cannot find %s: %w", target, err)
-			}
-			files = append(files, target)
-			continue
-		}
-		err := filepath.WalkDir(target, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return nil
-			}
-			if strings.HasSuffix(path, "_test.ai") {
-				files = append(files, path)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+	return discoverTestsWithPolicy(targets, false)
+}
+
+func discoverTestsWithPolicy(targets []string, all bool) ([]string, error) {
+	var paths []string
+	var err error
+	if all {
+		paths, err = targetresolve.ResolveAll("test", targets, true)
+	} else {
+		paths, err = targetresolve.Resolve("test", targets, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	files := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.ai") {
+			files = append(files, path)
 		}
 	}
 	return files, nil

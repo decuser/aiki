@@ -270,6 +270,35 @@ func halFileDelete(args []value.Value, ctx *hal.EvalContext) value.Value {
 	return value.TRUE
 }
 
+// halFileEntries returns the immediate entries in a directory, sorted by name,
+// together with the directory bit needed by Aiki-owned recursive traversal.
+// entries(path) -> [[@entry, name, is_dir], ...] | [@error, :io, "message"]
+func halFileEntries(args []value.Value, ctx *hal.EvalContext) value.Value {
+	if len(args) != 1 {
+		return value.NewFault("_file_entries: want 1 argument, got %d", len(args))
+	}
+	path, ok := args[0].(*value.String)
+	if !ok {
+		return value.NewFault("_file_entries: expected string path, got %s", args[0].Type())
+	}
+	entries, err := os.ReadDir(path.Val)
+	if err != nil {
+		return value.NewShapedError("io", "%s", err.Error())
+	}
+	elems := make([]value.Value, len(entries))
+	for i, entry := range entries {
+		isDir := value.FALSE
+		if entry.IsDir() {
+			isDir = value.TRUE
+		}
+		elems[i] = &value.List{Shape: "entry", Elements: []value.Value{
+			&value.String{Val: entry.Name()},
+			isDir,
+		}}
+	}
+	return &value.List{Elements: elems}
+}
+
 // halFileList returns the immediate entries in a directory, sorted by name.
 // list(path) -> [string, ...] | [@error, :io, "message"]
 func halFileList(args []value.Value, ctx *hal.EvalContext) value.Value {

@@ -66,6 +66,7 @@ var operationDefinitions = map[string]HostOperation{
 	"_file_exists":      pathOperation("HAL.file.exists", "_file_exists", "file.exists", binding("file.exists", "lib/file/file.ai")),
 	"_file_delete":      pathOperation("HAL.file.delete", "_file_delete", "file.delete", binding("file.delete", "lib/file/file.ai")),
 	"_file_list":        pathOperation("HAL.file.list", "_file_list", "file.list", binding("file.list", "lib/file/file.ai")),
+	"_file_entries":     pathOperation("HAL.file.entries", "_file_entries", "file.entries", binding("file.entries", "lib/file/file.ai")),
 	"_file_read_at":     resourceOperation("HAL.file.read_at", "_file_read_at", "file.read_at", binding("file.read_at", "lib/file/file.ai")),
 	"_file_write_at":    resourceOperation("HAL.file.write_at", "_file_write_at", "file.write_at", binding("file.write_at", "lib/file/file.ai")),
 	"_file_stat":        pathOperation("HAL.file.stat", "_file_stat", "file.stat", binding("file.stat", "lib/file/file.ai")),

@@ -61,25 +61,47 @@ itself by being reblessed.
 
 `enginesmoke --gold` refuses to bless an incomplete structural suite: every EBNF production must first be exercised by at least one `*_engine.ai` specimen.
 
-## `make validate`
+## Validation levels
 
-`make validate` runs `make check`, then compares current behavior and engine structure with the already-blessed golds.
+Repository selection policy belongs to the Aiki CLI resolver, not to Makefile
+path lists. The top-level validation targets select a level; they do not know
+which repository trees are normally ignored.
 
-It is read-only with respect to gold files.
+`make validate-lang` is the routine language/runtime gate. It uses ordinary CLI
+target policy, so commands such as `aiki test ./...` honor `.aikiignore`. It runs
+the independent correctness checks and compares current behavior and engine
+structure with the already-blessed golds. Select the required validation level explicitly; there is no generic validation alias.
 
-A successful validation means:
+`make validate-all` is the exhaustive applicable repository gate. It runs the
+ordinary Go package suite with `go test ./...` and invokes recursive Aiki
+validation surfaces with `--all`, which bypasses `.aikiignore` while preserving
+each command's own source filtering and directory semantics. This includes
+exhaustive Aiki test, lint, fmt, and distfmt selection.
 
-- the independent correctness checks pass;
-- every declared grammar production is exercised structurally;
-- behavior smoke output matches its blessed transcript;
-- lexer, parser, evaluator, and EBNF structures match their blessed snapshots.
+`make rigorous` starts from `validate-all` and adds the expensive/deep checks:
+tagged self-host validation and lexer/parser fuzzing.
+
+All three validation levels never bless gold files. Formatting commands retain
+their normal formatting behavior.
+
+A successful `validate-lang` means the normal language/runtime population and
+blessed behavior/engine structure are sound. A successful `validate-all` extends
+that evidence to normally ignored applicable repository targets. A successful
+`rigorous` additionally exercises the expensive/deep surfaces.
 
 ## Normal workflow
 
 For a change that should not alter blessed behavior or structure:
 
 ```bash
-make validate
+make validate-lang
+```
+
+Use the exhaustive gate when the change affects repository-wide discovery or
+when full-tree evidence is wanted:
+
+```bash
+make validate-all
 ```
 
 For an intentional behavior or structural change:
@@ -88,7 +110,7 @@ For an intentional behavior or structural change:
 make check
 # inspect and establish that the new behavior/structure is correct
 make bless
-make validate
+make validate-lang
 ```
 
 Then commit the implementation and updated golds together.
@@ -99,7 +121,7 @@ A gold is an oracle for future regression detection; generating one does not pro
 
 ## Distribution tree invariant
 
-`aiki treecheck` checks that every file in the current source tree has a recognized distribution relationship or an explicit standalone disposition. It is part of `make check` and therefore `make validate`.
+`aiki treecheck` checks that every file in the current source tree has a recognized distribution relationship or an explicit standalone disposition. It is part of `make check` and therefore `make validate-lang` (and the exhaustive validation levels built above it).
 
 The checker infers ordinary relationships such as standard-library `.ai`/`.help`/`.doc` sets, Aiki-native tests, smoke specimens and golds, engine specimens and stage golds, grammar/prelude artifacts, samples, profiling drivers, native/FFI conformance specimens, Go implementation files, and direct references from already-justified text files. It also detects structural contradictions such as a gold without its source specimen or a module companion without an owning `.ai` file.
 

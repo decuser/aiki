@@ -20,6 +20,7 @@ func Run(args []string) int {
 	noWrite := fs.Bool("n", false, "do not write; list files that would change")
 	printOut := fs.Bool("p", false, "print restyled output to stdout (single file)")
 	backup := fs.Bool("b", false, "create .bak before overwriting")
+	allTargets := fs.Bool("all", false, "include targets excluded by .aikiignore")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -42,7 +43,7 @@ func Run(args []string) int {
 
 	changedAny := false
 	for _, p := range fs.Args() {
-		changed, err := FormatPath(p, cfg)
+		changed, err := formatTarget(p, cfg, *allTargets)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "distfmt:", err)
 			return 1

@@ -214,6 +214,13 @@ func (g *GoRuntime) halImport(args []value.Value, ctx *hal.EvalContext) value.Va
 }
 
 // loadModule loads a module by name or path, using cache if available.
+// LoadModuleForHost exposes the normal module loader to narrow Go-side adapters
+// that need to invoke Aiki library semantics with typed values. It does not add
+// alternate import or package-resolution semantics.
+func (g *GoRuntime) LoadModuleForHost(name string, ctx *hal.EvalContext) (*value.Module, value.Value) {
+	return g.loadModule(name, ctx)
+}
+
 func (g *GoRuntime) loadModule(name string, ctx *hal.EvalContext) (*value.Module, value.Value) {
 	var modulePath string
 	var pkgName string

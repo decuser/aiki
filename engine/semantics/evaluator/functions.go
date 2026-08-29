@@ -30,6 +30,13 @@ func (e *Evaluator) applyFunction(fn value.Value, args []value.Value, node *synt
 	return e.applyFunctionOwned(fn, args, nil, node, env)
 }
 
+// CallValue invokes an already-resolved Aiki value through the ordinary call
+// semantics. It exists for typed host adapters; it does not create a second
+// calling convention.
+func (e *Evaluator) CallValue(fn value.Value, args []value.Value, env *value.Env) value.Value {
+	return e.applyFunction(fn, args, &syntax.Node{}, env)
+}
+
 // applyFunctionOwned is the internal call boundary for argument-frame ownership.
 // argFrame is non-nil only for a proven non-escaping user function.
 func (e *Evaluator) applyFunctionOwned(fn value.Value, args []value.Value, argFrame *argFrame, node *syntax.Node, env *value.Env) value.Value {

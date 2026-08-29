@@ -47,6 +47,9 @@ func (g *GoRuntime) halFileDeletePath(args []value.Value, ctx *hal.EvalContext) 
 func (g *GoRuntime) halFileListPath(args []value.Value, ctx *hal.EvalContext) value.Value {
 	return halFileList(g.withResolvedPath(args, 0), ctx)
 }
+func (g *GoRuntime) halFileEntriesPath(args []value.Value, ctx *hal.EvalContext) value.Value {
+	return halFileEntries(g.withResolvedPath(args, 0), ctx)
+}
 func (g *GoRuntime) halFileStatPath(args []value.Value, ctx *hal.EvalContext) value.Value {
 	return halFileStat(g.withResolvedPath(args, 0), ctx)
 }

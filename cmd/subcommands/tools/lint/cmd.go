@@ -26,6 +26,7 @@ func Run(args []string) int {
 	showWarnings := fs.Bool("w", true, "include warnings")
 	showShadow := fs.Bool("shadow", false, "include shadowing warnings")
 	includePrelude := fs.Bool("prelude", false, "include prelude in lint walk")
+	allTargets := fs.Bool("all", false, "include targets excluded by .aikiignore")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -42,7 +43,7 @@ func Run(args []string) int {
 	}
 
 	if *checkFmt {
-		bad, err := CheckFormatting(fs.Args(), *includePrelude)
+		bad, err := checkFormatting(fs.Args(), *includePrelude, *allTargets)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "lint:", err)
 			return 1
@@ -55,7 +56,7 @@ func Run(args []string) int {
 		}
 	}
 
-	files, err := expandLintPaths(fs.Args())
+	files, err := expandLintPathsWithPolicy(fs.Args(), *allTargets)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "lint:", err)
 		return 1

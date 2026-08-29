@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"aiki/cmd/internal/targetresolve"
 	"aiki/cmd/internal/testfixture"
 	aikifmt "aiki/cmd/subcommands/tools/fmt"
 	"aiki/engine/syntax"
@@ -32,70 +33,52 @@ type Config struct {
 	Backup        bool
 }
 
-// FormatPath restyles a Go or Aiki file, directory pattern (./...), or path.
+// FormatPath restyles a file or recursive target. Plain directories remain
+// invalid; recursive target expansion is delegated to the shared resolver.
 func FormatPath(path string, cfg Config) (bool, error) {
-	if !isRecursive(path) {
-		skip, err := testfixture.IsParseNegative(path)
-		if err != nil {
-			return false, err
-		}
-		if skip {
-			return false, nil
-		}
-	}
-	if isRecursive(path) {
-		dir := strings.TrimSuffix(path, "/...")
-		dir = strings.TrimSuffix(dir, string(filepath.Separator)+"...")
-		if dir == "" {
-			dir = "."
-		}
-		return formatDir(dir, cfg)
-	}
-	return formatFile(path, cfg, os.Stdout)
+	return formatTarget(path, cfg, false)
 }
 
-func isRecursive(path string) bool {
-	return strings.HasSuffix(path, "/...") || strings.HasSuffix(path, string(filepath.Separator)+"...")
-}
-
-func formatDir(dir string, cfg Config) (bool, error) {
+func formatTarget(path string, cfg Config, all bool) (bool, error) {
+	var paths []string
+	var err error
+	if all {
+		paths, err = targetresolve.ResolveAll("distfmt", []string{path}, false)
+	} else {
+		paths, err = targetresolve.Resolve("distfmt", []string{path}, false)
+	}
+	if err != nil {
+		return false, err
+	}
+	recursive := strings.HasSuffix(path, "/...") || path == "..."
 	changedAny := false
 	var formatErrs []error
-	walkErr := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() && strings.HasPrefix(info.Name(), ".") && info.Name() != "." {
-			return filepath.SkipDir
-		}
-		if info.IsDir() {
-			return nil
-		}
-		ext := filepath.Ext(path)
+	for _, resolved := range paths {
+		ext := filepath.Ext(resolved)
 		if ext != ".ai" && ext != ".go" {
-			return nil
+			continue
 		}
 		if ext == ".ai" {
-			skip, ferr := testfixture.IsParseNegative(path)
+			skip, ferr := testfixture.IsParseNegative(resolved)
 			if ferr != nil {
-				return ferr
+				return changedAny, ferr
 			}
 			if skip {
-				return nil
+				continue
 			}
 		}
-		changed, ferr := formatFile(path, cfg, io.Discard)
+		stdout := io.Writer(os.Stdout)
+		if recursive {
+			stdout = io.Discard
+		}
+		changed, ferr := formatFile(resolved, cfg, stdout)
 		if ferr != nil {
-			formatErrs = append(formatErrs, fmt.Errorf("%s: %w", path, ferr))
-			return nil
+			formatErrs = append(formatErrs, fmt.Errorf("%s: %w", resolved, ferr))
+			continue
 		}
 		if changed {
 			changedAny = true
 		}
-		return nil
-	})
-	if walkErr != nil {
-		return changedAny, walkErr
 	}
 	return changedAny, errors.Join(formatErrs...)
 }

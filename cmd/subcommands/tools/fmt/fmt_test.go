@@ -7,7 +7,27 @@ import (
 	"testing"
 )
 
+func withDistributionRoot(t *testing.T) {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("cannot find distribution root at %s: %v", root, err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+}
+
 func TestRunFailsOnUndeclaredMalformedFile(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "bad.ai")
 	good := filepath.Join(dir, "good.ai")
@@ -23,6 +43,7 @@ func TestRunFailsOnUndeclaredMalformedFile(t *testing.T) {
 }
 
 func TestFormatPathSkipsDeclaredParseNegative(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "negative_smoke.ai")
 	if err := os.WriteFile(path, []byte("# @negative parse\nlet x =\n"), 0o644); err != nil {
@@ -34,6 +55,7 @@ func TestFormatPathSkipsDeclaredParseNegative(t *testing.T) {
 }
 
 func TestFormatPathRejectsNegativeMarkerOutsideSmokeFixture(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ordinary.ai")
 	if err := os.WriteFile(path, []byte("# @negative parse\nlet x =\n"), 0o644); err != nil {
@@ -45,6 +67,7 @@ func TestFormatPathRejectsNegativeMarkerOutsideSmokeFixture(t *testing.T) {
 }
 
 func TestFormatDirReportsAllUndeclaredMalformedFiles(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	for _, name := range []string{"a.ai", "b.ai"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("let x =\n"), 0o644); err != nil {

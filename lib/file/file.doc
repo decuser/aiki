@@ -111,8 +111,18 @@ paths. Returns [@error, :io, msg] if the directory cannot be read.
 
 list(path)
 
-let entries = list("lib")
-type(entries)    # :list
+let names = list("lib")
+type(names)    # :list
+===
+entries
+@unchecked
+Returns sorted immediate directory entries with basic directory metadata. Each
+entry is [@entry, name, is_dir], where name is relative to the queried directory
+and is_dir is boolean. This is the narrow substrate intended for Aiki-owned
+recursive traversal and policy decisions. Returns [@error, :io, msg] if the
+directory cannot be read.
+
+entries(path)
 ===
 read_at
 @unchecked

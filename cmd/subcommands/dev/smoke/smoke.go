@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 
+	"aiki/cmd/internal/targetresolve"
 	"aiki/cmd/internal/testfixture"
 )
 
@@ -17,11 +17,12 @@ func Run(args []string) int {
 	fs := flag.NewFlagSet("smoke", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	gold := fs.Bool("gold", false, "write blessed .gold transcripts")
+	allTargets := fs.Bool("all", false, "include targets excluded by .aikiignore")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
-	targets, err := collectSmokeFiles(fs.Args())
+	targets, err := collectSmokeFilesWithPolicy(fs.Args(), *allTargets)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "smoke:", err)
 		return 1
@@ -148,33 +149,29 @@ func encodeTranscript(stdin, stdout, stderr []byte, exitCode int, canvas, displa
 }
 
 func collectSmokeFiles(args []string) ([]string, error) {
+	return collectSmokeFilesWithPolicy(args, false)
+}
+
+func collectSmokeFilesWithPolicy(args []string, all bool) ([]string, error) {
 	if len(args) == 0 {
 		args = []string{"."}
 	}
-
-	var out []string
-
-	for _, root := range args {
-		if root == "./..." {
-			root = "."
-		}
-		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return nil
-			}
-			if strings.HasSuffix(path, "_smoke.ai") {
-				out = append(out, path)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+	var paths []string
+	var err error
+	if all {
+		paths, err = targetresolve.ResolveAll("smoke", args, true)
+	} else {
+		paths, err = targetresolve.Resolve("smoke", args, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_smoke.ai") {
+			out = append(out, path)
 		}
 	}
-
 	return out, nil
 }
 

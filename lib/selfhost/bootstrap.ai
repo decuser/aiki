@@ -52,6 +52,7 @@ let hal_bindings = () {
 		["_file_exists", _file_exists],
 		["_file_delete", _file_delete],
 		["_file_list", _file_list],
+		["_file_entries", _file_entries],
 		["_file_read_at", _file_read_at],
 		["_file_write_at", _file_write_at],
 		["_file_stat", _file_stat],

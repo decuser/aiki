@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
+	"aiki/cmd/internal/targetresolve"
 	"aiki/cmd/internal/testfixture"
 	"aiki/engine/syntax"
 	"aiki/engine/syntax/grammar"
@@ -26,70 +26,57 @@ type Config struct {
 	Backup bool
 }
 
-// FormatPath formats a file, directory pattern (./...), or a single path.
-// Returns true if any file changed (or would change in ListOnly mode).
+// FormatPath formats a file, recursive target, or single path.
+// Plain directories remain invalid for fmt; recursive target expansion is
+// delegated to the shared target resolver.
 func FormatPath(path string, cfg Config) (bool, error) {
-	if !strings.HasSuffix(path, "/...") && !strings.HasSuffix(path, string(filepath.Separator)+"...") {
-		skip, err := testfixture.IsParseNegative(path)
-		if err != nil {
-			return false, err
-		}
-		if skip {
-			return false, nil
-		}
-	}
-	if strings.HasSuffix(path, string(filepath.Separator)+"...") || strings.HasSuffix(path, "/...") {
-		dir := strings.TrimSuffix(path, "/...")
-		dir = strings.TrimSuffix(dir, string(filepath.Separator)+"...")
-		if dir == "" {
-			dir = "."
-		}
-		return formatDir(dir, cfg)
-	}
-	return formatFile(path, cfg, os.Stdout)
+	return formatTarget(path, cfg, false)
 }
 
-func loadGrammar() (*grammar.Grammar, error) {
-	return grammar.Load("grammar.ebnfx", syntax.EbnfxSource, "grammar.help", syntax.HelpSource)
-}
+func formatTarget(path string, cfg Config, all bool) (bool, error) {
+	var paths []string
+	var err error
+	if all {
+		paths, err = targetresolve.ResolveAll("fmt", []string{path}, false)
+	} else {
+		paths, err = targetresolve.Resolve("fmt", []string{path}, false)
+	}
+	if err != nil {
+		return false, err
+	}
 
-func formatDir(dir string, cfg Config) (bool, error) {
+	recursive := strings.HasSuffix(path, "/...") || path == "..."
 	changedAny := false
 	var formatErrs []error
-	walkErr := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
+	for _, resolved := range paths {
+		if !strings.HasSuffix(resolved, ".ai") {
+			continue
 		}
-		if info.IsDir() && strings.HasPrefix(info.Name(), ".") && info.Name() != "." {
-			return filepath.SkipDir
-		}
-		if info.IsDir() {
-			return nil
-		}
-		if !strings.HasSuffix(path, ".ai") {
-			return nil
-		}
-		skip, ferr := testfixture.IsParseNegative(path)
+		skip, ferr := testfixture.IsParseNegative(resolved)
 		if ferr != nil {
-			return ferr
+			return changedAny, ferr
 		}
 		if skip {
-			return nil
+			continue
 		}
-		changed, ferr := formatFile(path, cfg, io.Discard)
+		stdout := io.Writer(os.Stdout)
+		if recursive {
+			stdout = io.Discard
+		}
+		changed, ferr := formatFile(resolved, cfg, stdout)
 		if ferr != nil {
-			formatErrs = append(formatErrs, fmt.Errorf("%s: %w", path, ferr))
-			return nil
+			formatErrs = append(formatErrs, fmt.Errorf("%s: %w", resolved, ferr))
+			continue
 		}
 		if changed {
 			changedAny = true
 		}
-		return nil
-	})
-	if walkErr != nil {
-		return changedAny, walkErr
 	}
 	return changedAny, errors.Join(formatErrs...)
+}
+
+func loadGrammar() (*grammar.Grammar, error) {
+	return grammar.Load("grammar.ebnfx", syntax.EbnfxSource, "grammar.help", syntax.HelpSource)
 }
 
 func formatFile(path string, cfg Config, stdout io.Writer) (bool, error) {

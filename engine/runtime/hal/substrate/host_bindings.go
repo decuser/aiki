@@ -34,6 +34,7 @@ var goHostProvenance = map[string]string{
 	"_file_exists":       "go:os.Stat",
 	"_file_delete":       "go:os.Remove",
 	"_file_list":         "go:os.ReadDir",
+	"_file_entries":      "go:os.ReadDir/DirEntry.IsDir",
 	"_file_read_at":      "go:os.File.ReadAt",
 	"_file_write_at":     "go:os.File.WriteAt",
 	"_file_stat":         "go:os.Stat",

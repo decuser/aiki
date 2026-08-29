@@ -105,6 +105,10 @@ let list = (path) {
 	_file_list(path)
 }
 
+let entries = (path) {
+	_file_entries(path)
+}
+
 let read_at = (file, offset, count) {
 	_file_read_at(file, offset, count)
 }
@@ -196,6 +200,7 @@ export(
 	:exists,
 	:delete,
 	:list,
+	:entries,
 	:read_at,
 	:write_at,
 	:stat,

@@ -7,6 +7,25 @@ import (
 	"testing"
 )
 
+func withDistributionRoot(t *testing.T) {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("cannot find distribution root at %s: %v", root, err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+}
+
 func TestFormatGoExpandsLongPolicyLiteralAndIsStable(t *testing.T) {
 	src := `package p
 
@@ -67,6 +86,7 @@ func TestFormatAikiExpandsLongListAndPreservesCanonicalStructure(t *testing.T) {
 }
 
 func TestFormatPathUsesAtomicWriteAndBackupSurface(t *testing.T) {
+	withDistributionRoot(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "x.go")
 	src := `package p

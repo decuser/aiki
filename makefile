@@ -1,4 +1,4 @@
-.PHONY: build clean dist dist-linux-amd64 dist-windows-amd64 distcheck baseline run test fmt lint treecheck historycheck check bless validate smoke smokegold visual aikitest runsamples enginesmoke enginesmokegold enginecoverage conformance selfhost rigorous fuzz hooks profilesweep intrinsicgate intrinsiccpugate install-xed-plugin uninstall-xed-plugin install-vscode-plugin uninstall-vscode-plugin
+.PHONY: build clean dist dist-linux-amd64 dist-windows-amd64 distcheck baseline run test fmt fmt-all lint lint-all treecheck historycheck check check-all bless validate-lang validate-all smoke smoke-all smokegold visual aikitest aikitest-all runsamples enginesmoke enginesmoke-all enginesmokegold enginecoverage enginecoverage-all conformance selfhost rigorous fuzz hooks profilesweep intrinsicgate intrinsiccpugate install-xed-plugin uninstall-xed-plugin install-vscode-plugin uninstall-vscode-plugin
 
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS := -ldflags "-X main.Version=$(VERSION)"
@@ -146,8 +146,16 @@ fmt:
 	./aiki fmt ./...
 	./aiki distfmt ./...
 
+fmt-all:
+	go fmt ./...
+	./aiki fmt --all ./...
+	./aiki distfmt --all ./...
+
 lint:
 	./aiki lint ./...
+
+lint-all:
+	./aiki lint --all ./...
 
 treecheck: build
 	./aiki treecheck
@@ -158,6 +166,9 @@ historycheck:
 smoke:
 	./aiki smoke test/behavior/
 
+smoke-all:
+	./aiki smoke --all test/behavior/
+
 smokegold: build
 	./aiki smoke --gold test/behavior/
 
@@ -166,6 +177,9 @@ visual: build
 
 aikitest:
 	./aiki test ./...
+
+aikitest-all:
+	./aiki test --all ./...
 
 runsamples: build
 	@set -e; \
@@ -177,14 +191,29 @@ runsamples: build
 enginecoverage: build fmt
 	./aiki enginesmoke --stage all --coverage test/structure/engine
 
+enginecoverage-all: build fmt-all
+	./aiki enginesmoke --all --stage all --coverage test/structure/engine
+
 enginesmoke: build fmt
 	./aiki enginesmoke --stage all --check test/structure/engine
+
+enginesmoke-all: build fmt-all
+	./aiki enginesmoke --all --stage all --check test/structure/engine
 
 enginesmokegold: build fmt
 	./aiki enginesmoke --stage all --gold test/structure/engine
 
-# Snapshot-independent correctness checks. This target never writes gold files.
+# Snapshot-independent language/runtime correctness checks. This target never
+# writes gold files and uses ordinary CLI target policy.
 check: build fmt lint treecheck test invariant aikitest enginecoverage
+
+# Exhaustive snapshot-independent repository checks. Repository selection remains
+# owned by the CLI: --all bypasses .aikiignore without teaching Make which trees
+# are normally excluded. go test ./... supplies the exhaustive ordinary Go suite.
+check-all: build fmt-all lint-all treecheck
+	go test ./...
+	./aiki test --all ./...
+	./aiki enginesmoke --all --stage all --coverage test/structure/engine
 
 # Bless the current, independently checked behavior and engine structure.
 # Blessing records a reference state; it is not validation.
@@ -192,11 +221,17 @@ bless: check
 	./aiki smoke --gold test/behavior/
 	./aiki enginesmoke --stage all --gold test/structure/engine
 
-# Full read-only validation against the already-blessed reference state.
-# This target must never create or modify gold files.
-validate: check
+# Routine language/runtime repository gate. Ordinary CLI policy applies, so
+# repository test exclusions are honored without Make knowing their paths.
+validate-lang: check
 	./aiki smoke test/behavior/
 	./aiki enginesmoke --stage all --check test/structure/engine
+
+# Exhaustive applicable repository gate. --all changes target-policy selection
+# only; each CLI command retains its own source/fixture semantics.
+validate-all: check-all
+	./aiki smoke --all test/behavior/
+	./aiki enginesmoke --all --stage all --check test/structure/engine
 
 conformance: build
 	go test ./test/conformance
@@ -208,7 +243,7 @@ fuzz:
 	go test -fuzz=FuzzLexer ./test/fuzz/ -fuzztime=30s
 	go test -fuzz=FuzzParser ./test/fuzz/ -fuzztime=30s
 
-rigorous: validate conformance selfhost fuzz
+rigorous: validate-all selfhost fuzz
 
 hooks:
 	cp hooks/pre-commit .git/hooks/pre-commit

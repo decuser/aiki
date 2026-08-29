@@ -30,6 +30,7 @@ func (g *GoRuntime) registerHAL() {
 	g.registerHost(goHostOperation("_file_exists"), g.halFileExistsPath)
 	g.registerHost(goHostOperation("_file_delete"), g.halFileDeletePath)
 	g.registerHost(goHostOperation("_file_list"), g.halFileListPath)
+	g.registerHost(goHostOperation("_file_entries"), g.halFileEntriesPath)
 	g.registerHost(goHostOperation("_file_read_at"), halFileReadAt)
 	g.registerHost(goHostOperation("_file_write_at"), halFileWriteAt)
 	g.registerHost(goHostOperation("_file_stat"), g.halFileStatPath)

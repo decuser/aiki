@@ -40,6 +40,10 @@
 @template "list(path)"
 @help "Returns a sorted list of immediate directory entry names, or [@error, :io, msg]."
 
+@func entries
+@template "entries(path)"
+@help "Returns sorted immediate [@entry, name, is_dir] records, or [@error, :io, msg]."
+
 @func read_at
 @template "read_at(file, offset, count)"
 @help "Reads up to count bytes at offset without changing the sequential file position."

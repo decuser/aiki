@@ -247,7 +247,7 @@ git switch -c <project-branch>
 
 git switch master
 git merge --no-ff <project-branch>
-make validate
+make validate-lang
 # push master and project branch to configured remotes
 
 git branch -d <project-branch>   # optional local cleanup
@@ -269,9 +269,12 @@ the user, state the exact commands separately from the overlay.
 
 ## Validation
 
-Use the strongest relevant evidence for the cut. The standard repository gate is
-`make validate`; when a cut is small, focused tests may be used during execution,
-but they do not substitute for the final repository gate when the project claims
+Use the strongest relevant evidence for the cut. The routine language/runtime
+repository gate is `make validate-lang`; `make validate-all` is the exhaustive
+applicable repository gate, and `make rigorous` adds expensive self-host/fuzz
+checks. Choose the validation level explicitly; there is no generic validation alias. When a
+cut is small, focused tests may be used during execution, but they do not
+substitute for the required final repository gate when the project claims
 integration-level correctness.
 
 The standard validation surface includes, as applicable:
@@ -301,8 +304,9 @@ Instead:
    logic under test without pretending to reproduce the full repository build.
 4. Use static inspection where execution is not possible.
 5. State exactly which validation classes passed, failed, or were not run.
-6. Leave the authoritative `make validate` result to the user's Go 1.24+ build
-   environment when the assistant cannot run it.
+6. Leave the authoritative requested Make gate (`validate-lang`, `validate-all`,
+   or `rigorous`) to the user's Go 1.24+ build environment when the assistant
+   cannot run it.
 
 A typical environment-limited report may therefore read:
 
@@ -311,7 +315,7 @@ supplied aiki binary: PASS
 focused facade: PASS
 compatible Go tests: PASS
 Go 1.24 source build: NOT RUN in assistant environment
-make validate: USER GATE
+make validate-lang / validate-all / rigorous: USER GATE
 ```
 
 ### Facade validation
@@ -321,7 +325,7 @@ cannot be built locally because of environment constraints. It is useful evidenc
 only when it faithfully preserves the behavior or mechanics being tested.
 
 Facade results must be identified as facade results. They do not equal
-`make validate`, do not establish repository-wide correctness, and should not be
+the requested repository Make gate, do not establish repository-wide correctness, and should not be
 included in the overlay unless the facade itself is an intentional repository
 artifact.
 
@@ -353,7 +357,7 @@ For a normal coding cut:
    - any validation that remains for the user; and
    - an explicit list of files the user must remove, if the cut includes deletions.
 10. The user applies the overlay and runs the authoritative gate, normally
-    `make validate`.
+    the requested validation-level target.
 11. Only after the stated gate passes may the cut be called `GATED`.
 
 ## Handoff and delivery

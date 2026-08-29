@@ -372,8 +372,10 @@ on this document as authority. Among them:
 7. stdlib semantic policy ↔ truthful `/native`, `/ffi`, capability, interop, and
    bare-default behavior.
 
-Use focused checks while cutting a change, then `make validate` for the normal
-repository gate. Use `make rigorous` when the work warrants the stronger gate.
+Use focused checks while cutting a change, then `make validate-lang` for the
+routine language/runtime repository gate. Use `make validate-all` when exhaustive
+applicable repository selection is required, and `make rigorous` when the work
+warrants the expensive self-host/fuzz gate. Select the required validation level explicitly; there is no generic validation alias.
 
 ## File Locations
 
