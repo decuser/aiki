@@ -8,7 +8,7 @@ Development notes and project updates: [https://decuser.github.io](https://decus
 
 ## Status
 
-Aiki is currently at its **Alpha 2** milestone. The language is real, usable, and extensively validated, but syntax, libraries, tooling, and interfaces may continue to change as the design is refined. See the [Alpha 2 release notes](docs/releases/alpha-2.md) for the milestone changes since Alpha 1.
+Aiki is currently at its **Alpha 2** milestone. The language is real, usable, and extensively validated, but syntax, libraries, tooling, and interfaces may continue to change as the design is refined. See the [Alpha 2 release notes](docs/releases/alpha-2/release-notes.md) for the milestone changes since Alpha 1.
 
 Aiki is developed and tested on Linux. Linux is the supported target for the alpha. Prebuilt macOS and Windows binaries may also be provided, but those platforms are not currently targeted or tested. They are intended for advanced users willing to diagnose platform-specific issues; your mileage may vary.
 
@@ -120,12 +120,16 @@ modules reached, or `FFI imports: none`.
 
 ## Documentation
 
-The main language documents are:
+The retained milestone language documents are organized by release:
 
 ```text
-docs/this-is-aiki-formatted.odt
-docs/ra1.odt
+docs/releases/alpha-1/language-report.odt
+docs/releases/alpha-1/this-is-aiki.odt
+docs/releases/alpha-2/this-is-aiki.odt
 ```
+
+These historical documents are frozen to their release milestones. Current language
+and release documentation will be prepared as part of the next milestone review.
 
 Additional implementation and contributor documentation is in `docs/`, including:
 
