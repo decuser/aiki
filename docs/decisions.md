@@ -21,10 +21,10 @@ Approximation inherent in the foreign computation is not tracked after the
 boundary; thereafter ordinary Aiki arithmetic remains exact and may not silently
 round merely because the value has a binary64 carrier.
 
-**Rationale:** The meaningful event is the FFI boundary. `math/ffi`
-performs computation using host floating-point arithmetic. Once that
-result crosses into Aiki, Aiki receives one exact dyadic rational value. The
-physical carrier is not language semantics. From that point forward, ordinary
+**Rationale:** The meaningful event is the approximate provider boundary.
+`math/approx` currently performs its numerical approximation through the host
+provider. Once that result crosses into Aiki, Aiki receives one exact dyadic rational
+value. The physical carrier is not language semantics. From that point forward, ordinary
 Aiki arithmetic remains exact.
 
 Tracking provenance after the boundary would introduce a second,
@@ -40,7 +40,8 @@ changing observable behavior.
 The module boundary already communicates the distinction cleanly:
 
     math/native   Aiki rational and explicitly iterative computation
-    math/ffi      host floating-point computation imported into Aiki
+    math/ffi      exact provider acceleration for floor/ceil/modulo
+    math/approx   intentionally approximate sin/cos/sqrt service
 
 Provenance is expressed by which operation was called, not by a tag
 carried indefinitely by the resulting number.

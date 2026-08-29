@@ -8,7 +8,7 @@ substrate costs visible.
 
 - `selfhost-three-level.ai` — host interpreter -> selfhost -> selfhost -> `1 + 2 * 3`
 - `adaptive-number-rational.ai` — compact exact rational arithmetic
-- `adaptive-number-host-math.ai` — host `math/ffi` binary64-return boundary
+- `adaptive-number-host-math.ai` — `math/approx` provider-return binary64-carrier boundary
 
 ## Adaptive Number acceptance witnesses
 

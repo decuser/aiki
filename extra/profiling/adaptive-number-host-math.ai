@@ -2,7 +2,7 @@
 #
 #     aiki profile --counts extra/profiling/adaptive-number-host-math.ai
 #
-# Use math/ffi explicitly: this workload crosses the host binary64
+# Use math/approx explicitly: this workload crosses the provider-backed
 # approximation boundary. Call-return realization should therefore show
 # binary carriers. Arithmetic realization is measured separately.
 #
@@ -13,7 +13,7 @@
 #     x - x       certifiably exact zero
 #
 # No operation is permitted to accept a rounded result as exact Aiki arithmetic.
-let math = import("math/ffi")
+let math = import("math/approx")
 
 let half = math.sqrt(0.25)
 let i = 0

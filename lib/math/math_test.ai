@@ -1,5 +1,6 @@
 use("test")
 use("math/ffi")
+let approx = import("math/approx")
 
 # floor - normal, boundary, error
 run("floor rounds toward negative infinity", () {
@@ -113,25 +114,25 @@ run("modulo rejects non-number", () {
 
 # sqrt - normal, boundary
 run("sqrt of perfect squares is exact", () {
-	equal(sqrt(4, 10), 2)
-	equal(sqrt(9, 10), 3)
-	equal(sqrt(1, 10), 1)
+	equal(approx.sqrt(4), 2)
+	equal(approx.sqrt(9), 3)
+	equal(approx.sqrt(1), 1)
 })
 
 
 run("sqrt of zero", () {
-	equal(sqrt(0, 5), 0)
+	equal(approx.sqrt(0), 0)
 })
 
 
 # sin/cos - known values
 run("sin at zero", () {
-	equal(sin(0, 5), 0)
+	equal(approx.sin(0), 0)
 })
 
 
 run("cos at zero", () {
-	equal(cos(0, 5), 1)
+	equal(approx.cos(0), 1)
 })
 
 
@@ -142,7 +143,7 @@ run("sin faults on out-of-range argument", () {
 	let huge = huge * huge * huge * huge
 	let huge = huge * huge * huge * huge * huge * huge * huge * huge * huge * huge
 	faults(() {
-		sin(huge, 5)
+		approx.sin(huge)
 	})
 })
 
@@ -152,7 +153,7 @@ run("cos faults on out-of-range argument", () {
 	let huge = huge * huge * huge * huge
 	let huge = huge * huge * huge * huge * huge * huge * huge * huge * huge * huge
 	faults(() {
-		cos(huge, 5)
+		approx.cos(huge)
 	})
 })
 
@@ -162,16 +163,16 @@ run("sqrt faults on out-of-range argument", () {
 	let huge = huge * huge * huge * huge
 	let huge = huge * huge * huge * huge * huge * huge * huge * huge * huge * huge
 	faults(() {
-		sqrt(huge, 5)
+		approx.sqrt(huge)
 	})
 })
 
 
 run("sqrt faults on negative via Sign check", () {
 	faults(() {
-		sqrt(-4, 10)
+		approx.sqrt(-4)
 	})
 	faults(() {
-		sqrt(-1/1000000, 10)
+		approx.sqrt(-1/1000000)
 	})
 })

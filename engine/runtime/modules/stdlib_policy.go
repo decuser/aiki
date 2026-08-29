@@ -30,13 +30,16 @@ const (
 
 // StdlibModulePolicy is the module-layer authority for current shipped-module
 // classification. SemanticAuthority names the module whose Aiki contract an FFI
-// acceleration is intended to preserve. It is empty for capabilities, interop,
-// internal modules, and portable modules without an accelerated sibling.
+// acceleration is intended to preserve. AccelerationSurface optionally names an
+// exact exported subset of that authority; empty means the complete authority
+// surface. SemanticAuthority is empty for capabilities, interop, internal modules,
+// and portable modules without an accelerated sibling.
 type StdlibModulePolicy struct {
-	Module            string
-	Role              StdlibSemanticRole
-	Realization       StdlibRealization
-	SemanticAuthority string
+	Module              string
+	Role                StdlibSemanticRole
+	Realization         StdlibRealization
+	SemanticAuthority   string
+	AccelerationSurface []string
 }
 
 // stdlibModulePolicies is the module-layer semantic authority for the shipped
@@ -53,7 +56,8 @@ var stdlibModulePolicies = []StdlibModulePolicy{
 	{Module: "hash/ffi", Role: RolePortable, Realization: RealizationFFI, SemanticAuthority: "hash/native"},
 	{Module: "list", Role: RolePortable, Realization: RealizationNative},
 	{Module: "math/native", Role: RolePortable, Realization: RealizationNative},
-	{Module: "math/ffi", Role: RoleInterop, Realization: RealizationFFI},
+	{Module: "math/ffi", Role: RolePortable, Realization: RealizationFFI, SemanticAuthority: "math/native", AccelerationSurface: []string{"floor", "ceil", "modulo"}},
+	{Module: "math/approx", Role: RoleInterop, Realization: RealizationFFI},
 	{Module: "number", Role: RolePortable, Realization: RealizationNative},
 	{Module: "string/native", Role: RolePortable, Realization: RealizationNative},
 	{Module: "string/ffi", Role: RolePortable, Realization: RealizationFFI, SemanticAuthority: "string/native"},

@@ -1,25 +1,13 @@
-# math/ffi - provider-backed host floating-point math interop
+# math/ffi - provider-backed exact math operations
 
 @func floor
 @template "floor(x)"
-@help "Returns largest integer <= x."
+@help "Returns the largest integer less than or equal to x."
 
 @func ceil
 @template "ceil(x)"
-@help "Returns smallest integer >= x."
+@help "Returns the smallest integer greater than or equal to x."
 
 @func modulo
 @template "modulo(a, b)"
-@help "Returns Euclidean remainder for integral a and non-zero integral b."
-
-@func sin
-@template "sin(x)"
-@help "Returns host-float sine of x in radians as an Aiki number."
-
-@func cos
-@template "cos(x)"
-@help "Returns host-float cosine of x in radians as an Aiki number."
-
-@func sqrt
-@template "sqrt(x)"
-@help "Returns host-float square root of x as an Aiki number."
+@help "Returns the Euclidean remainder of a divided by b."

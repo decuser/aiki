@@ -146,9 +146,12 @@ exact-rational work without arbitrary precision.
 
 ## Host-math witness
 
-The witness imports `math/ffi`, so each finite host binary64 return crosses into
-Aiki as the exact dyadic rational denoted by those bits. Call returns and
-arithmetic results are measured separately.
+The witness now imports `math/approx`, the approximate numerical service that owns
+the provider-backed transcendental/square-root boundary. Each finite host binary64
+return crosses into Aiki as the exact dyadic rational denoted by those bits. Call
+returns and arithmetic results are measured separately. The measurements below are
+retained from the original witness run; the module split changes ownership of the
+approximate operation, not Number carrier semantics.
 
 ```text
 Number arithmetic realization

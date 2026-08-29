@@ -1,4 +1,4 @@
-import("math/ffi", :sin, :cos)
+import("math/approx", :sin, :cos)
 let cv = import("canvas")
 let time = import("time")
 

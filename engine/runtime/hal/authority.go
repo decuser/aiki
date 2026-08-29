@@ -224,9 +224,11 @@ var authorityPolicy = map[string][]string{
 	},
 	"lib/math/ffi.ai": {
 		"_ceil",
-		"_cos_inexact",
 		"_floor",
 		"_modulo",
+	},
+	"lib/math/approx.ai": {
+		"_cos_inexact",
 		"_sin_inexact",
 		"_sqrt_inexact",
 	},

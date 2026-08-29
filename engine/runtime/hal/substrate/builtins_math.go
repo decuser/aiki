@@ -70,16 +70,29 @@ func halModulo(args []value.Value, ctx *hal.EvalContext) value.Value {
 	if !ok1 || !ok2 {
 		return value.NewFault("modulo: expected numbers")
 	}
-	if !left.IsInt() || !right.IsInt() {
-		return value.NewFault("modulo: requires integers")
-	}
 	if right.Sign() == 0 {
-		return value.NewFault("modulo: division by zero")
+		// math/native deliberately reaches ordinary Aiki division here so the
+		// public fault remains the language-level division-by-zero fault.
+		return value.NewFault("division by zero")
 	}
-	l := left.Numerator()
-	r := right.Numerator()
-	result := new(big.Int).Mod(l, r)
-	return value.NewNumberFromBigInt(result)
+
+	// Match math/native exactly: a - floor(a / abs(b)) * abs(b). Work on
+	// semantic exact rationals so compact and promoted Number realizations
+	// cross the provider boundary without changing the operation's domain.
+	divisor := right.Rat()
+	if divisor.Sign() < 0 {
+		divisor.Neg(divisor)
+	}
+	quotient := new(big.Rat).Quo(left.Rat(), divisor)
+	q := new(big.Int)
+	rem := new(big.Int)
+	q.QuoRem(quotient.Num(), quotient.Denom(), rem)
+	if quotient.Sign() < 0 && rem.Sign() != 0 {
+		q.Sub(q, big.NewInt(1))
+	}
+	product := new(big.Rat).Mul(new(big.Rat).SetInt(q), divisor)
+	result := new(big.Rat).Sub(left.Rat(), product)
+	return value.NewNumberFromRat(result)
 }
 
 func halSqrt(args []value.Value, ctx *hal.EvalContext) value.Value {

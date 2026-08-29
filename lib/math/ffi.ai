@@ -1,9 +1,7 @@
 package "math/ffi"
 
-# math/ffi - provider-backed host floating-point math interop
-# Transcendental operations use host float64 computation and cross back into
-# Aiki as exact rational representations of the returned float values. This is
-# an explicit provider semantic surface, not the acceleration twin of math/native.
+# math/ffi - provider-backed exact math operations
+# These operations are accelerated semantic twins of math/native.
 let floor = (x) {
 	_floor(x)
 }
@@ -16,16 +14,4 @@ let modulo = (a, b) {
 	_modulo(a, b)
 }
 
-let sin = (x) {
-	_sin_inexact(x)
-}
-
-let cos = (x) {
-	_cos_inexact(x)
-}
-
-let sqrt = (x) {
-	_sqrt_inexact(x)
-}
-
-export(:floor, :ceil, :modulo, :sin, :cos, :sqrt)
+export(:floor, :ceil, :modulo)

@@ -42,6 +42,9 @@ func TestStdlibModulePoliciesWellFormed(t *testing.T) {
 			t.Fatalf("module %q declares semantic authority %q but is %s/%s",
 				policy.Module, policy.SemanticAuthority, policy.Role, policy.Realization)
 		}
+		if len(policy.AccelerationSurface) != 0 && policy.SemanticAuthority == "" {
+			t.Fatalf("module %q declares acceleration surface without semantic authority", policy.Module)
+		}
 	}
 }
 
@@ -325,11 +328,12 @@ func TestAccelerationExportsAndSignaturesMatchNative(t *testing.T) {
 		}
 		ffiInfo := analyzePolicySource(t, g, ffiPath)
 		nativeInfo := analyzePolicySource(t, g, nativePath)
-		if got, want := sortedStrings(ffiInfo.Exports), sortedStrings(nativeInfo.Exports); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-			t.Errorf("%s exports %v; native %s exports %v", policy.Module, got, policy.SemanticAuthority, want)
+		surface := expectedAccelerationSurface(t, policy, nativeInfo.Exports)
+		if got, want := sortedStrings(ffiInfo.Exports), sortedStrings(surface); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+			t.Errorf("%s exports %v; acceleration surface from native %s is %v", policy.Module, got, policy.SemanticAuthority, want)
 			continue
 		}
-		for _, name := range nativeInfo.Exports {
+		for _, name := range surface {
 			nativeFn, nativeOK := nativeInfo.Functions[name]
 			ffiFn, ffiOK := ffiInfo.Functions[name]
 			if !nativeOK || !ffiOK {
@@ -364,11 +368,13 @@ func TestAccelerationHelpAndDocSurfaceMatchesNative(t *testing.T) {
 		}
 		ffiHelp := parsePolicyHelp(t, ffiPath)
 		nativeHelp := parsePolicyHelp(t, nativePath)
-		if got, want := sortedMapKeys(ffiHelp), sortedMapKeys(nativeHelp); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-			t.Errorf("%s help entries %v; native %s entries %v", policy.Module, got, policy.SemanticAuthority, want)
+		surface := expectedAccelerationSurface(t, policy, sortedMapKeys(nativeHelp))
+		if got, want := sortedMapKeys(ffiHelp), sortedStrings(surface); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+			t.Errorf("%s help entries %v; acceleration surface from native %s is %v", policy.Module, got, policy.SemanticAuthority, want)
 			continue
 		}
-		for name, nativeEntry := range nativeHelp {
+		for _, name := range surface {
+			nativeEntry := nativeHelp[name]
 			if ffiEntry := ffiHelp[name]; ffiEntry.Template != nativeEntry.Template {
 				t.Errorf("%s.%s help template %q; native %s.%s is %q",
 					policy.Module, name, ffiEntry.Template, policy.SemanticAuthority, name, nativeEntry.Template)
@@ -376,10 +382,37 @@ func TestAccelerationHelpAndDocSurfaceMatchesNative(t *testing.T) {
 		}
 		ffiDocs := parsePolicyDocs(t, ffiPath)
 		nativeDocs := parsePolicyDocs(t, nativePath)
-		if got, want := sortedMapKeys(ffiDocs), sortedMapKeys(nativeDocs); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-			t.Errorf("%s doc entries %v; native %s entries %v", policy.Module, got, policy.SemanticAuthority, want)
+		docSurface := expectedAccelerationSurface(t, policy, sortedMapKeys(nativeDocs))
+		if got, want := sortedMapKeys(ffiDocs), sortedStrings(docSurface); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+			t.Errorf("%s doc entries %v; acceleration surface from native %s is %v", policy.Module, got, policy.SemanticAuthority, want)
 		}
 	}
+}
+
+func expectedAccelerationSurface(t *testing.T, policy StdlibModulePolicy, nativeExports []string) []string {
+	t.Helper()
+	if len(policy.AccelerationSurface) == 0 {
+		return nativeExports
+	}
+	native := make(map[string]bool, len(nativeExports))
+	for _, name := range nativeExports {
+		native[name] = true
+	}
+	seen := make(map[string]bool, len(policy.AccelerationSurface))
+	for _, name := range policy.AccelerationSurface {
+		if name == "" {
+			t.Errorf("%s acceleration surface contains empty export", policy.Module)
+			continue
+		}
+		if seen[name] {
+			t.Errorf("%s acceleration surface repeats export %s", policy.Module, name)
+		}
+		seen[name] = true
+		if !native[name] {
+			t.Errorf("%s acceleration surface names %s absent from native authority %s", policy.Module, name, policy.SemanticAuthority)
+		}
+	}
+	return policy.AccelerationSurface
 }
 
 func parsePolicyHelp(t *testing.T, aiPath string) map[string]help.FuncEntry {
