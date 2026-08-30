@@ -2,19 +2,19 @@
 
 Aiki is an experimental programming language designed as a learning field. Its goal is to make language behavior inspectable enough to support learning, debugging, and careful reasoning about programs.
 
-Aiki uses a small syntax, exact rational arithmetic by default, left-to-right evaluation, explicit grouping, lazy logical control operators (`and`/`or`), recoverable errors as values, and an inspectable prelude and library surface.
+Aiki uses a small syntax, one exact numeric model, left-to-right evaluation, explicit grouping, lazy logical control operators (`and`/`or`), recoverable errors as values, proper tail calls, and an inspectable prelude and library surface.
 
 Development notes and project updates: [https://decuser.github.io](https://decuser.github.io)
 
 ## Status
 
-Aiki is currently at its **Alpha 2** milestone. The language is real, usable, and extensively validated, but syntax, libraries, tooling, and interfaces may continue to change as the design is refined. See the [Alpha 2 release notes](docs/releases/alpha-2/release-notes.md) for the milestone changes since Alpha 1.
+Aiki is currently at its **Alpha 3** milestone (`v0.4.0-alpha-36`). The language is real, usable, and extensively validated, but syntax, libraries, tooling, and interfaces may continue to change as the design is refined. See the [Alpha 3 release notes](docs/releases/alpha-3/release-notes.md) for the milestone changes since Alpha 2.
 
-Aiki is developed and tested on Linux. Linux is the supported target for the alpha. Prebuilt macOS and Windows binaries may also be provided, but those platforms are not currently targeted or tested. They are intended for advanced users willing to diagnose platform-specific issues; your mileage may vary.
+Alpha 3 was validated on Linux, macOS, and Windows. Prebuilt Intel/amd64 release archives are provided for all three platforms.
 
 ## Alpha Expectations
 
-Aiki is usable, but it is still alpha software. Syntax, libraries, tooling, and interfaces may change as the language is refined. Performance is not yet a primary optimization target, and some areas are intentionally incomplete rather than treated as stable commitments.
+Aiki is usable, but it is still alpha software. Syntax, libraries, tooling, and interfaces may change as the language is refined. Alpha 3 includes substantial runtime and allocation optimization, but performance remains an implementation concern rather than a language compatibility promise. Some areas are intentionally incomplete rather than treated as stable commitments.
 
 ## Getting Started
 
@@ -125,7 +125,7 @@ modules reached, or `FFI imports: none`.
 
 ## Documentation
 
-Historical milestone documents are frozen under `docs/releases/`:
+Milestone documents are frozen under `docs/releases/`:
 
 ```text
 docs/releases/alpha-1/language-report.odt
@@ -133,6 +133,9 @@ docs/releases/alpha-1/this-is-aiki.odt
 docs/releases/alpha-1/release-notes.md
 docs/releases/alpha-2/this-is-aiki.odt
 docs/releases/alpha-2/release-notes.md
+docs/releases/alpha-3/language-report.odt
+docs/releases/alpha-3/this-is-aiki.odt
+docs/releases/alpha-3/release-notes.md
 ```
 
 Current implementation and contributor documentation is indexed by
