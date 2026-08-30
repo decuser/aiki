@@ -1,4 +1,4 @@
-# signal - Aiki signal semantics over host signal capability
+@summary "signal - Aiki signal semantics over host signal capability"
 
 @func watch
 @template "watch(...signals)"

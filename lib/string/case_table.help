@@ -1,4 +1,4 @@
-# string/case_table - internal native Unicode simple-case mapping
+@summary "string/case_table - internal native Unicode simple-case mapping"
 
 @func upper_rune
 @template "upper_rune(r)"

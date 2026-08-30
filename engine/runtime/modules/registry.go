@@ -15,6 +15,7 @@ import (
 
 // ModuleHelp holds help and doc data for a module.
 type ModuleHelp struct {
+	Summary  string                    // module-level summary from @summary in the .help file
 	Funcs    map[string]help.FuncEntry // function name -> help entry
 	Docs     map[string]help.DocEntry  // function name -> doc entry
 	Preamble string                    // user-facing setup code from @preamble
@@ -236,6 +237,14 @@ func (r *ModuleRegistry) loadModuleHelp(pkgName, aiPath string) error {
 			return fmt.Errorf("package '%s' missing required %s", pkgName, helpPath)
 		}
 	} else {
+		summary, err := help.ParseHelpSummary(helpPath, string(helpData))
+		if err != nil {
+			return fmt.Errorf("package '%s': %v", pkgName, err)
+		}
+		if requireDocs && summary == "" {
+			return fmt.Errorf("package '%s': %s missing required @summary", pkgName, helpPath)
+		}
+		mh.Summary = summary
 		funcs, err := help.ParseHelpFile(helpPath, string(helpData))
 		if err != nil {
 			return fmt.Errorf("package '%s': %v", pkgName, err)

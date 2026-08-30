@@ -1,4 +1,4 @@
-.PHONY: build clean dist dist-linux-amd64 dist-windows-amd64 distcheck baseline run test fmt fmt-all lint lint-all treecheck historycheck check check-all bless validate-lang validate-all smoke smoke-all smokegold visual aikitest aikitest-all runsamples enginesmoke enginesmoke-all enginesmokegold enginecoverage enginecoverage-all conformance selfhost rigorous fuzz hooks profilesweep intrinsicgate install-xed-plugin uninstall-xed-plugin install-vscode-plugin uninstall-vscode-plugin
+.PHONY: build clean dist dist-linux-amd64 dist-windows-amd64 distcheck baseline run test fmt fmt-all lint lint-all treecheck historycheck check check-all bless validate-lang validate-all smoke smoke-all smokegold visual aikitest aikitest-all enginesmoke enginesmoke-all enginesmokegold enginecoverage enginecoverage-all conformance selfhost rigorous fuzz hooks profilesweep intrinsicgate install-xed-plugin uninstall-xed-plugin install-vscode-plugin uninstall-vscode-plugin
 
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS := -ldflags "-X aiki/cmd/aikiapp.Version=$(VERSION)"
@@ -53,6 +53,8 @@ dist-linux-amd64:
 	GOOS=linux GOARCH=amd64 go build -o "$(LINUX_DIST_DIR)/aiki-canvas" ./cmd/aiki-canvas; \
 	cp LICENSE README.md "$(LINUX_DIST_DIR)/"; \
 	cp -R lib "$(LINUX_DIST_DIR)/lib"; \
+	cp -R docs "$(LINUX_DIST_DIR)/docs"; \
+	cp -R samples "$(LINUX_DIST_DIR)/samples"; \
 	if [ -d vendor ]; then cp -R vendor "$(LINUX_DIST_DIR)/vendor"; fi; \
 	tar -C "$(DIST_PARENT)" -czf "$(LINUX_DIST_ARCHIVE)" "$(LINUX_DIST_NAME)"; \
 	echo "$(LINUX_DIST_DIR)"; \
@@ -69,6 +71,8 @@ dist-windows-amd64:
 	GOOS=windows GOARCH=amd64 go build -o "$(WINDOWS_DIST_DIR)/aiki-canvas.exe" ./cmd/aiki-canvas; \
 	cp LICENSE README.md "$(WINDOWS_DIST_DIR)/"; \
 	cp -R lib "$(WINDOWS_DIST_DIR)/lib"; \
+	cp -R docs "$(WINDOWS_DIST_DIR)/docs"; \
+	cp -R samples "$(WINDOWS_DIST_DIR)/samples"; \
 	if [ -d vendor ]; then cp -R vendor "$(WINDOWS_DIST_DIR)/vendor"; fi; \
 	tar -C "$(DIST_PARENT)" -czf "$(WINDOWS_DIST_ARCHIVE)" "$(WINDOWS_DIST_NAME)"; \
 	echo "$(WINDOWS_DIST_DIR)"; \
@@ -89,16 +93,22 @@ distcheck: dist
 	cd "$$tmp/work"; \
 	PATH="$$tmp/$(LINUX_DIST_NAME):$$PATH" aiki check.ai > output.txt; \
 	grep -qx '6' output.txt; \
+	PATH="$$tmp/$(LINUX_DIST_NAME):$$PATH" aiki "$$tmp/$(LINUX_DIST_NAME)/samples/pipeline.ai" > sample-output.txt; \
+	grep -qx '220' sample-output.txt; \
 	test -x "$$tmp/$(LINUX_DIST_NAME)/aiki-canvas" || { echo "distcheck: Linux archive missing aiki-canvas" >&2; exit 1; }; \
+	test -f "$$tmp/$(LINUX_DIST_NAME)/docs/README.md" || { echo "distcheck: Linux archive missing docs" >&2; exit 1; }; \
+	test -f "$$tmp/$(LINUX_DIST_NAME)/samples/pipeline.ai" || { echo "distcheck: Linux archive missing samples" >&2; exit 1; }; \
 	tar -tzf "$(WINDOWS_DIST_ARCHIVE)" | grep -qx "$(WINDOWS_DIST_NAME)/aiki.exe" || { echo "distcheck: Windows archive missing aiki.exe" >&2; exit 1; }; \
 	tar -tzf "$(WINDOWS_DIST_ARCHIVE)" | grep -qx "$(WINDOWS_DIST_NAME)/aiki-canvas.exe" || { echo "distcheck: Windows archive missing aiki-canvas.exe" >&2; exit 1; }; \
 	tar -tzf "$(WINDOWS_DIST_ARCHIVE)" | grep -qx "$(WINDOWS_DIST_NAME)/lib/" || { echo "distcheck: Windows archive missing lib" >&2; exit 1; }; \
+	tar -tzf "$(WINDOWS_DIST_ARCHIVE)" | grep -qx "$(WINDOWS_DIST_NAME)/docs/" || { echo "distcheck: Windows archive missing docs" >&2; exit 1; }; \
+	tar -tzf "$(WINDOWS_DIST_ARCHIVE)" | grep -qx "$(WINDOWS_DIST_NAME)/samples/" || { echo "distcheck: Windows archive missing samples" >&2; exit 1; }; \
 	echo "distcheck ok: Linux archive is relocatable and Windows archive cross-builds with the shipped library"
 
 # Capture a portable development baseline beside the source tree. Unlike dist,
 # this is a repository snapshot: it intentionally includes .git so branch,
-# history, refs, and session state travel with the source. Only the built
-# top-level release executables are omitted.
+# history, refs, and engineering work state travel with the source. Only the
+# built top-level release executables are omitted.
 baseline:
 	@set -eu; \
 	rm -f "$(BASELINE_ARCHIVE)"; \
@@ -151,7 +161,7 @@ treecheck: build
 	./aiki treecheck
 
 historycheck:
-	@hooks/check-history-cruft
+	@engineering/git-hooks/check-history-cruft
 
 smoke:
 	./aiki smoke test/behavior/
@@ -170,13 +180,6 @@ aikitest:
 
 aikitest-all:
 	./aiki test --all ./...
-
-runsamples: build
-	@set -e; \
-	for i in extra/samples/*.ai; do \
-		echo "RUN $$i"; \
-		./aiki "$$i"; \
-	done
 
 enginecoverage: build fmt
 	./aiki enginesmoke --stage all --coverage test/structure/engine
@@ -236,8 +239,8 @@ fuzz:
 rigorous: validate-all selfhost fuzz
 
 hooks:
-	cp hooks/pre-commit .git/hooks/pre-commit
-	cp hooks/pre-push .git/hooks/pre-push
+	cp engineering/git-hooks/pre-commit .git/hooks/pre-commit
+	cp engineering/git-hooks/pre-push .git/hooks/pre-push
 	chmod +x .git/hooks/pre-commit .git/hooks/pre-push
 	@echo "Git hooks installed"
 
@@ -253,9 +256,9 @@ install-xed-plugin:
 	rm -rf "$$plugin_dir/aiki_lsp"; \
 	rm -f "$$plugin_dir/aiki_lsp.plugin" "$$lang_dir/aiki.lang"; \
 	mkdir -p "$$plugin_dir/aiki_lsp" "$$lang_dir"; \
-	install -m 0644 extra/editors/xed/aiki.lang "$$lang_dir/aiki.lang"; \
-	install -m 0644 extra/editors/xed/aiki_lsp.plugin "$$plugin_dir/aiki_lsp.plugin"; \
-	install -m 0644 extra/editors/xed/aiki_lsp/__init__.py "$$plugin_dir/aiki_lsp/__init__.py"; \
+	install -m 0644 editors/xed/aiki.lang "$$lang_dir/aiki.lang"; \
+	install -m 0644 editors/xed/aiki_lsp.plugin "$$plugin_dir/aiki_lsp.plugin"; \
+	install -m 0644 editors/xed/aiki_lsp/__init__.py "$$plugin_dir/aiki_lsp/__init__.py"; \
 	echo "Installed Xed Aiki language definition: $$lang_dir/aiki.lang"; \
 	echo "Installed Xed Aiki LSP plugin: $$plugin_dir/aiki_lsp.plugin"; \
 	echo "Restart Xed and enable 'Aiki Language Services' in Plugins."
@@ -275,10 +278,10 @@ PROFILE_DIR ?= profile-out
 
 # Reproducible semantic/substrate profiling sweep. Not part of validation.
 intrinsicgate: build
-	./extra/profiling/state-machine-intrinsic-gate.sh
+	./engineering/profiling/state-machine-intrinsic-gate.sh
 
 profilesweep: build
-	@extra/profiling/sweep.sh $(PROFILE_DIR)
+	@engineering/profiling/sweep.sh $(PROFILE_DIR)
 
 
 # Build and install the thin VS Code client entirely out of tree. npm
@@ -291,7 +294,7 @@ install-vscode-plugin:
 	command -v "$(CODE)" >/dev/null 2>&1 || { echo "install-vscode-plugin: code not found" >&2; exit 1; }; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
-	cp -R extra/editors/vscode/. "$$tmp/"; \
+	cp -R editors/vscode/. "$$tmp/"; \
 	cp LICENSE "$$tmp/LICENSE"; \
 	cd "$$tmp"; \
 	"$(NPM)" install --omit=dev --ignore-scripts --no-audit --no-fund; \

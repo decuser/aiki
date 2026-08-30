@@ -13,18 +13,18 @@ func TestFFIUsageFollowsNativeAliasesAndTransitiveFFI(t *testing.T) {
 	mustWriteUsageFile(t, filepath.Join(lib, "thing", "native.ai"), `package "thing/native"
 export()
 `)
-	mustWriteUsageFile(t, filepath.Join(lib, "thing", "native.help"), ``)
+	mustWriteUsageFile(t, filepath.Join(lib, "thing", "native.help"), "@summary \"test thing native module\"\n")
 	mustWriteUsageFile(t, filepath.Join(lib, "thing", "native.doc"), ``)
 	mustWriteUsageFile(t, filepath.Join(lib, "fast", "ffi.ai"), `package "fast/ffi"
 export()
 `)
-	mustWriteUsageFile(t, filepath.Join(lib, "fast", "ffi.help"), ``)
+	mustWriteUsageFile(t, filepath.Join(lib, "fast", "ffi.help"), "@summary \"test fast ffi module\"\n")
 	mustWriteUsageFile(t, filepath.Join(lib, "fast", "ffi.doc"), ``)
 	mustWriteUsageFile(t, filepath.Join(lib, "mixed", "mixed.ai"), `package "mixed"
 let fast = import("fast/ffi")
 export()
 `)
-	mustWriteUsageFile(t, filepath.Join(lib, "mixed", "mixed.help"), ``)
+	mustWriteUsageFile(t, filepath.Join(lib, "mixed", "mixed.help"), "@summary \"test mixed module\"\n")
 	mustWriteUsageFile(t, filepath.Join(lib, "mixed", "mixed.doc"), ``)
 	entry := filepath.Join(root, "main.ai")
 	mustWriteUsageFile(t, entry, `let native = import("thing")
@@ -46,7 +46,7 @@ func TestFFIUsageFollowsRelativeImports(t *testing.T) {
 	mustWriteUsageFile(t, filepath.Join(lib, "fast", "ffi.ai"), `package "fast/ffi"
 export()
 `)
-	mustWriteUsageFile(t, filepath.Join(lib, "fast", "ffi.help"), ``)
+	mustWriteUsageFile(t, filepath.Join(lib, "fast", "ffi.help"), "@summary \"test fast ffi module\"\n")
 	mustWriteUsageFile(t, filepath.Join(lib, "fast", "ffi.doc"), ``)
 	entry := filepath.Join(root, "main.ai")
 	mustWriteUsageFile(t, entry, `let local = import("./local")

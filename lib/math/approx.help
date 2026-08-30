@@ -1,4 +1,4 @@
-# math/approx - approximate numerical services
+@summary "math/approx - approximate numerical services"
 
 @func sin
 @template "sin(x)"

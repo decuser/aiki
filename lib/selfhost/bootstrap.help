@@ -1,4 +1,4 @@
-# selfhost/bootstrap - privileged bootstrap entrypoint for the independent interpreter
+@summary "selfhost/bootstrap - privileged bootstrap entrypoint for the independent interpreter"
 
 @func run
 @template "run(source, file_name)"

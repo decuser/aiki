@@ -1,4 +1,4 @@
-# math/native - Aiki exact/explicit-work math semantics
+@summary "math/native - Aiki exact/explicit-work math semantics"
 
 @func floor
 @template "floor(x)"

@@ -1,3 +1,5 @@
+@summary "term - terminal inspection and raw-mode capability"
+
 @func is
 @template "is(endpoint)"
 @help "Reports whether an I/O endpoint is attached to a terminal."

@@ -1,4 +1,4 @@
-# test - assertion library for aiki test
+@summary "test - assertion library for aiki test"
 
 @func equal
 @template "equal(actual, expected)"

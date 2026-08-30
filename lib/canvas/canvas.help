@@ -1,4 +1,4 @@
-# canvas - Aiki graphics surface over a host canvas capability
+@summary "canvas - Aiki graphics surface over a host canvas capability"
 
 @func canvas
 @template "canvas(width, height)"

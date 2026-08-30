@@ -1,4 +1,4 @@
-# turtle - Aiki-native turtle semantics over the canvas capability
+@summary "turtle - Aiki-native turtle semantics over the canvas capability"
 
 @func turtle
 @template "turtle(canvas)"

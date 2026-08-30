@@ -1,4 +1,4 @@
-# turtle/simple - Aiki-native stateful turtle facade over canvas
+@summary "turtle/simple - Aiki-native stateful turtle facade over canvas"
 
 @func new
 @template "new(dim)"

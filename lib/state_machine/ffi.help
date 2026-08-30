@@ -1,4 +1,4 @@
-# state_machine - fixed-width state-machine semantics
+@summary "state_machine - fixed-width state-machine semantics"
 
 @func compile
 @template "compile(state_count, slot_count, initial_state, emit_capacity, transitions, ...args)"

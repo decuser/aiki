@@ -67,7 +67,7 @@ func (g *GoRuntime) showHelpIndex(ctx *hal.EvalContext) value.Value {
 	sb.WriteString("Syntax:\n")
 	sb.WriteString("  Statements: let, if, while, match, select, return\n")
 	sb.WriteString("  Expressions: +, -, *, /, <, >, <=, >=, and, or, not, |>\n")
-	sb.WriteString("  Values: number, string, rune, symbol, list, function\n\n")
+	sb.WriteString("  Values: number, boolean, rune, string, symbol, list, function\n\n")
 
 	// Functions from registry
 	if g.helpRegistry != nil {
@@ -197,9 +197,16 @@ func (g *GoRuntime) showHelp(name string, ctx *hal.EvalContext) value.Value {
 
 func (g *GoRuntime) showModuleHelp(pkgName string) value.Value {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Module: %s\n\n", pkgName))
+	sb.WriteString(fmt.Sprintf("Module: %s\n", pkgName))
+	if _, canonical, ok := g.moduleRegistry.Resolve(pkgName); ok && canonical != pkgName {
+		sb.WriteString(fmt.Sprintf("Resolves to: %s\n", canonical))
+	}
+	sb.WriteString("\n")
 
 	mh := g.moduleRegistry.GetModuleHelp(pkgName)
+	if mh != nil && mh.Summary != "" {
+		sb.WriteString(fmt.Sprintf("%s\n\n", mh.Summary))
+	}
 	if mh == nil || len(mh.Funcs) == 0 {
 		sb.WriteString("  No help available.\n")
 		sb.WriteString(fmt.Sprintf("  Use import(\"%s\") to load this module.\n", pkgName))
@@ -259,6 +266,9 @@ func (g *GoRuntime) showModuleFuncHelp(qualName string) value.Value {
 	if entry, ok := mh.Funcs[funcName]; ok {
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("%s.%s\n", pkgName, entry.Name))
+		if _, canonical, ok := g.moduleRegistry.Resolve(pkgName); ok && canonical != pkgName {
+			sb.WriteString(fmt.Sprintf("Resolves to: %s.%s\n", canonical, entry.Name))
+		}
 		sb.WriteString(fmt.Sprintf("  %s\n\n", entry.Help))
 		sb.WriteString(fmt.Sprintf("Syntax: %s\n", entry.Template))
 		g.outputHelp(sb.String())
@@ -337,9 +347,16 @@ func stripDocMarkers(doc string) string {
 
 func (g *GoRuntime) showModuleDoc(pkgName string) value.Value {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Module: %s\n\n", pkgName))
+	sb.WriteString(fmt.Sprintf("Module: %s\n", pkgName))
+	if _, canonical, ok := g.moduleRegistry.Resolve(pkgName); ok && canonical != pkgName {
+		sb.WriteString(fmt.Sprintf("Resolves to: %s\n", canonical))
+	}
+	sb.WriteString("\n")
 
 	mh := g.moduleRegistry.GetModuleHelp(pkgName)
+	if mh != nil && mh.Summary != "" {
+		sb.WriteString(fmt.Sprintf("%s\n\n", mh.Summary))
+	}
 	if mh == nil || len(mh.Docs) == 0 {
 		sb.WriteString("No documentation available.\n")
 	} else {
@@ -391,7 +408,11 @@ func (g *GoRuntime) showModuleFuncDoc(qualName string) value.Value {
 
 	if entry, ok := mh.Docs[funcName]; ok {
 		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("%s.%s\n\n", pkgName, entry.Name))
+		sb.WriteString(fmt.Sprintf("%s.%s\n", pkgName, entry.Name))
+		if _, canonical, ok := g.moduleRegistry.Resolve(pkgName); ok && canonical != pkgName {
+			sb.WriteString(fmt.Sprintf("Resolves to: %s.%s\n", canonical, entry.Name))
+		}
+		sb.WriteString("\n")
 		if mh.Preamble != "" {
 			sb.WriteString(mh.Preamble)
 			sb.WriteString("\n\n")

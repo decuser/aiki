@@ -184,14 +184,12 @@ func printCoverage(report coverage.Report, view string) {
 func coverageScope(file string) string {
 	p := filepath.ToSlash(filepath.Clean(file))
 	parts := strings.Split(p, "/")
-	for i, part := range parts {
+	for _, part := range parts {
 		switch part {
 		case "lib":
 			return "supported"
-		case "extra":
-			if i+1 < len(parts) && (parts[i+1] == "samples" || parts[i+1] == "examples") {
-				return "examples"
-			}
+		case "samples", "examples":
+			return "examples"
 		}
 	}
 	return "auxiliary"

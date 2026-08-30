@@ -22,7 +22,7 @@ func Run(args []string) int {
 		return 2
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aiki tags [-o file] <file.ai|dir|./...> [more paths]")
+		fmt.Fprintln(os.Stderr, "usage: aiki tags [-o file] <file.ai|dir|path/...> [more targets]")
 		return 2
 	}
 	g, err := grammar.Load("grammar.ebnfx", syntax.EbnfxSource, "grammar.help", syntax.HelpSource)

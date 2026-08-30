@@ -1,4 +1,4 @@
-# bits/ffi - bit operations over non-negative integral numbers
+@summary "bits/ffi - bit operations over non-negative integral numbers"
 
 @func bit_and
 @template "bit_and(a, b)"

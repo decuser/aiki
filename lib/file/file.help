@@ -1,4 +1,4 @@
-# file - Aiki file semantics over the host filesystem capability
+@summary "file - Aiki file semantics over the host filesystem capability"
 
 @func open
 @template "open(path, mode)"

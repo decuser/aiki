@@ -12,54 +12,19 @@ import (
 	"aiki/cmd/subcommands/ux/repl"
 	"aiki/engine/runner"
 	"aiki/engine/semantics/value"
-
-	aikidebug "aiki/cmd/subcommands/dev/debug"
-	aikienginesmoke "aiki/cmd/subcommands/dev/enginesmoke"
-	aikismoke "aiki/cmd/subcommands/dev/smoke"
-	aikitest "aiki/cmd/subcommands/dev/test"
-	aikicheck "aiki/cmd/subcommands/tools/check"
-	aikidistfmt "aiki/cmd/subcommands/tools/distfmt"
-	aikifmt "aiki/cmd/subcommands/tools/fmt"
-	aikilint "aiki/cmd/subcommands/tools/lint"
-	aikilsp "aiki/cmd/subcommands/tools/lsp"
-	aikiprofile "aiki/cmd/subcommands/tools/profile"
-	aikitags "aiki/cmd/subcommands/tools/tags"
-	aikitreecheck "aiki/cmd/subcommands/tools/treecheck"
 )
 
 func Main() {
 	repl.AppVersion = Version
 
-	// Check for subcommands before flag parsing
+	// Check for subcommands before flag parsing. The command registry is also
+	// the authority used by top-level help, so dispatch and discovery cannot drift.
 	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "version":
-			fmt.Println(Version)
+		if code, ok := dispatchCommand(os.Args[1], os.Args[2:]); ok {
+			if code != 0 {
+				os.Exit(code)
+			}
 			return
-		case "check":
-			os.Exit(aikicheck.Run(os.Args[2:]))
-		case "fmt":
-			os.Exit(aikifmt.Run(os.Args[2:]))
-		case "distfmt":
-			os.Exit(aikidistfmt.Run(os.Args[2:]))
-		case "lint":
-			os.Exit(aikilint.Run(os.Args[2:]))
-		case "lsp":
-			os.Exit(aikilsp.Run(os.Args[2:]))
-		case "profile":
-			os.Exit(aikiprofile.Run(os.Args[2:]))
-		case "tags":
-			os.Exit(aikitags.Run(os.Args[2:]))
-		case "treecheck":
-			os.Exit(aikitreecheck.Run(os.Args[2:]))
-		case "smoke":
-			os.Exit(aikismoke.Run(os.Args[2:]))
-		case "enginesmoke":
-			os.Exit(aikienginesmoke.Run(os.Args[2:]))
-		case "debug":
-			os.Exit(aikidebug.Run(os.Args[2:]))
-		case "test":
-			os.Exit(aikitest.Run(os.Args[2:]))
 		}
 	}
 

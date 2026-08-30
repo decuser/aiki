@@ -1,4 +1,4 @@
-# list - higher-order functions and list utilities
+@summary "list - higher-order functions and list utilities"
 
 @func map
 @template "map(list, f)"

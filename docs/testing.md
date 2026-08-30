@@ -131,9 +131,10 @@ When Git metadata is available, `treecheck` examines tracked files plus untracke
 
 ## Runtime coverage model
 
-`aiki test -cover` is being reconciled with the profiling network so Aiki has
-one dynamic execution nervous system rather than a separate coverage accountant.
-The two authorities are intentionally distinct:
+`aiki test -cover` uses one dynamic execution observation path: the profiling
+network records what actually executed, while `engine/coverage` derives the
+static source anatomy that could have executed. Coverage is the comparison of
+those two authorities:
 
 ```text
 static parsed Aiki anatomy     what could be covered
@@ -141,38 +142,34 @@ profiling network              what actually executed
 coverage analysis              comparison of the two
 ```
 
-The legacy coverage path records every entry to `Evaluator.Eval` as a
-`file:line` hit. Its summary denominator is less principled: for each file that
-received at least one hit, it counts every physical source line. A completely
-unobserved file is absent, while blank lines, comments, and punctuation-only
-lines in an observed file count against the percentage.
+A static coverage site is a source-backed non-`TERMINAL` AST node. Line
+coverage rolls those sites up to the distinct source lines that contain them,
+so blank lines, comments, and punctuation-only lines are not part of the
+denominator. Static sites carry file, lexical-function, module/library, and
+semantic-layer coordinates without creating runtime profiling nodes for code
+that never executes.
 
-The replacement static model is defined from parsed Aiki structure. A static
-coverage site is a source-backed non-`TERMINAL` AST node. Line coverage is a
-rollup over the distinct source lines containing those sites. Static sites carry
-file, lexical function, module/library, and semantic-layer coordinates without
-creating runtime profiling nodes for code that never executes.
-
-The replacement dynamic observation is the real event the legacy counter was
-trying to record: entry to `Evaluator.Eval`. The evaluator exposes an optional
-`EvalProbe` nerve, and `engine/observe` provides a network-backed `EvalCapture`.
-Each AST object caches only its compact `(registry token, NodeID)` binding after
-first encounter; subsequent Eval entries record a dense network-owned node hit
-with an atomic integer update. Source strings, registry lookup, and node
-registration are therefore first-encounter work rather than per-Eval work.
-`aiki test -cover` consumes those network observations directly; there is no
-separate runtime coverage accountant.
+Dynamic coverage observes entry to `Evaluator.Eval`. The evaluator exposes an
+optional `EvalProbe` nerve, and `engine/observe` provides a network-backed
+`EvalCapture`. Each AST object caches only its compact `(registry token, NodeID)`
+binding after first encounter; later Eval entries record dense network-owned
+node hits. `aiki test -cover` consumes those network observations directly; it
+does not maintain a second runtime coverage counter.
 
 Coverage reporting keeps portable coordinates separate from repository policy.
 `engine/coverage` knows files, lexical functions, modules/libraries, layers, and
-static sites. The `aiki test` command may classify this repository's paths into
-report populations such as supported libraries, examples, and
-auxiliary material. Those labels are not profiling-network identity and are not
-assumed to exist in other codebases. External consumers, including the separate
-Aiki experiments repository, may apply their own coverage population policy. Examples
-in this repository remain reportable evidence without defining the supported-library headline.
+static sites. The `aiki test` command classifies this repository's paths into
+report populations such as supported libraries, examples, and auxiliary
+material. Those population labels are not profiling-network identity and are
+not assumed to exist in other codebases. External consumers, including the
+separate Aiki experiments repository, may apply their own coverage population
+policy. Examples in this repository remain reportable evidence without defining
+the supported-library headline.
 
-`aiki enginesmoke --coverage` remains a separate structural question. It checks
-whether grammar productions are exercised by the structural engine specimens;
-it is not runtime Aiki source coverage and is not folded into the profiling
-network.
+The supported coverage views are `summary`, `file`, `function`, `module`,
+`layer`, and `scope`. `-coverprofile` writes the observed line-hit profile and
+implies `-cover`.
+
+`aiki enginesmoke --coverage` asks a different structural question: whether the
+engine specimens exercise the grammar productions. It is not runtime Aiki
+source coverage and is not folded into the profiling network.

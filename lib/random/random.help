@@ -1,4 +1,4 @@
-# random - runtime-owned pseudo-random capability
+@summary "random - runtime-owned pseudo-random capability"
 
 @func seed
 @template "seed(n)"

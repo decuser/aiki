@@ -1,4 +1,4 @@
-# target - shared recursive CLI target resolution and ignore policy
+@summary "target - shared recursive CLI target resolution and ignore policy"
 
 @func resolve
 @template "resolve(base, tool, targets, recurse_plain_dirs)"

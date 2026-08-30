@@ -32,7 +32,7 @@ func Run(args []string) int {
 		return 2
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aiki lint <file.ai> [more files] | ./...")
+		fmt.Fprintln(os.Stderr, "usage: aiki lint <file.ai|dir|path/...> [more targets]")
 		return 2
 	}
 

@@ -1,8 +1,8 @@
 # Aiki Design Decisions
 
 Decisions that resolve open design questions. Each entry records the
-question, the decision, the rationale, and the date. The buglist
-references these by number.
+question, the decision, the rationale, and the date. Engineering findings may
+reference these by number.
 
 ---
 

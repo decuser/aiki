@@ -1,4 +1,4 @@
-# string/native - Aiki-native string operations
+@summary "string/native - Aiki-native string operations"
 
 # Substrings and decomposition
 @func substring

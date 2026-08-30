@@ -1,4 +1,4 @@
-# string/ffi - provider-backed acceleration of string/native
+@summary "string/ffi - provider-backed acceleration of string/native"
 
 # Substrings and decomposition
 @func substring

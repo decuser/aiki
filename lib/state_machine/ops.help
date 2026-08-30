@@ -1,4 +1,4 @@
-# state_machine/ops - generic admitted state-machine operation ids
+@summary "state_machine/ops - generic admitted state-machine operation ids"
 
 @func SET
 @template "ops.SET"

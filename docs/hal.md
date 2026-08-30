@@ -44,8 +44,9 @@ native, FFI, intrinsic, or intentionally mixed.
 This separation matters: a Go implementation is not automatically a host
 capability, and an FFI realization is not automatically interop. Portable
 `X/native` modules remain Aiki implementations transitively; portable `X/ffi`
-modules are provider-backed realizations of an explicit native semantic
-authority. Host/runtime capabilities do not require fake native twins.
+modules are provider-backed accelerations of an explicit native semantic
+authority, either for its complete public surface or for an explicitly declared
+acceleration surface. Host/runtime capabilities do not require fake native twins.
 
 Only irreducible host relationships receive canonical `HAL.<domain>.<operation>`
 identities. The compatibility lookup machinery is an implementation detail, not
@@ -60,7 +61,8 @@ selected**. The two locks are intentionally independent:
 ```text
 portable semantic capability
     -> native Aiki realization (required)
-    -> optional provider-backed /ffi realization
+    -> optional provider-backed /ffi acceleration
+       (complete authority surface or declared subset)
 
 runtime/host capability
     -> Aiki-facing contract
@@ -129,5 +131,6 @@ Repository invariants enforce the architecture rather than leaving it as prose:
 - obsolete per-command Canvas compatibility primitives are absent;
 - semantic Canvas values cannot regain concrete substrate state.
 
-The detailed design and migration record is retained under
-`docs/session-history.md`.
+Detailed design and migration records are retained under
+`engineering/proposals/`; durable project-level outcomes are summarized in
+`engineering/session-history.md`.

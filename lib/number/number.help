@@ -1,4 +1,4 @@
-# number - exact numeric representation utilities
+@summary "number - exact numeric representation utilities"
 
 @func to_base
 @template "to_base(n, base)"

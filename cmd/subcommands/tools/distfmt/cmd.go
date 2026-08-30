@@ -26,7 +26,7 @@ func Run(args []string) int {
 		return 2
 	}
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aiki distfmt <file.ai|file.go> [more files] | ./...")
+		fmt.Fprintln(os.Stderr, "usage: aiki distfmt <file.ai|file.go|path/...> [more targets]")
 		return 2
 	}
 	if *printOut && fs.NArg() != 1 {

@@ -81,10 +81,12 @@ export(:map)
 	if err := os.WriteFile(filepath.Join(moduleDir, "list.ai"), []byte(moduleSource), 0644); err != nil {
 		t.Fatal(err)
 	}
-	for _, ext := range []string{".help", ".doc"} {
-		if err := os.WriteFile(filepath.Join(moduleDir, "list"+ext), nil, 0644); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(moduleDir, "list.help"), []byte(`@summary "test list module"
+`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(moduleDir, "list.doc"), nil, 0644); err != nil {
+		t.Fatal(err)
 	}
 
 	oldwd, err := os.Getwd()

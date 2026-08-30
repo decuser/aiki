@@ -5,7 +5,7 @@ import (
 )
 
 func TestParseHelpFile(t *testing.T) {
-	source := `# Test help file
+	source := `@summary "Test help file"
 
 @func print
 @template "print(val, ...)"
@@ -42,6 +42,65 @@ func TestParseHelpFile(t *testing.T) {
 		if e.Template != "first(list)" {
 			t.Errorf("first template = %q, want %q", e.Template, "first(list)")
 		}
+	}
+}
+
+func TestParseHelpSummary(t *testing.T) {
+	source := `@summary "math/approx - approximate numerical services"
+
+@func sin
+@template "sin(x)"
+@help "Returns sine."
+`
+
+	got, err := ParseHelpSummary("test.help", source)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "math/approx - approximate numerical services" {
+		t.Fatalf("summary = %q", got)
+	}
+
+	got, err = ParseHelpSummary("test.help", `@func sin
+@template "sin(x)"
+@help "Returns sine."
+`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "" {
+		t.Fatalf("summary without @summary = %q, want empty", got)
+	}
+}
+
+func TestParseHelpSummaryRejectsDuplicate(t *testing.T) {
+	source := `@summary "one"
+@summary "two"
+`
+	if _, err := ParseHelpSummary("test.help", source); err == nil {
+		t.Fatal("expected duplicate @summary error")
+	}
+	if _, err := ParseHelpFile("test.help", source); err == nil {
+		t.Fatal("expected ParseHelpFile to reject duplicate @summary")
+	}
+}
+
+func TestParseHelpSummaryRejectsEmpty(t *testing.T) {
+	_, err := ParseHelpSummary("test.help", `@summary ""
+`)
+	if err == nil {
+		t.Fatal("expected empty @summary error")
+	}
+}
+
+func TestParseHelpFileRejectsSummaryAfterFunction(t *testing.T) {
+	_, err := ParseHelpFile("test.help", `@func sin
+@template "sin(x)"
+@help "Returns sine."
+@summary "late"
+`)
+	if err == nil {
+		t.Fatal("expected late @summary error")
 	}
 }
 

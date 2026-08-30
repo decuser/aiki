@@ -50,7 +50,7 @@ PRODUCTIONS
   pattern	= "_" | NAME | literal | "[" [pattern {"," pattern}] "]" | "[" SHAPE {"," pattern} "]"	error="expected pattern"	template="_, name, literal, [patterns], [@shape, patterns]"
   pipe_expr	= infix_expr {"|>" postfix_expr}	error="expected expression"	template="expr |> func |> func"
   postfix_expr	= primary {call | index | access}	error="expected expression"	template="expr(), expr[i], expr.field"
-  primary	= NUMBER | STRING | RUNE | SYMBOL | NAME | "true" | "false" | list_literal | func_literal | "(" expr ")"	error="expected value"	template="42, \\\"str\\\", 'r', :sym, name, true, [], (), (expr)"
+  primary	= NUMBER | STRING | RUNE | SYMBOL | NAME | "true" | "false" | list_literal | func_literal | "(" expr ")"	error="expected value"	template="42, \\\"str\\\", 'r', :sym, name, true, [], (expr)"
   program	= {statement [";"]}	error="expected statement"	template="statement ..."
   rest_param	= "..." NAME	error="expected '...name'"	template="...args"
   return_stmt	= "return" expr	error="expected 'return expr'"	template="return expr"
@@ -61,7 +61,7 @@ PRODUCTIONS
   unary_expr	= {"not" | "-"} postfix_expr	error="expected expression"	template="not expr, -expr"
   while_stmt	= "while" expr block	error="expected 'while expr { ... }'"	template="while cond { ... }"
 
-GRAMMARHASH 32a45f9e54bc75aeb1cd1fdba11ff6842a25fb459bea43e81c6d8619999cea72
+GRAMMARHASH c17b9e26ef142b9e7ce843368e24b051d30de22898e77ebadaafbebe7f6c708e
 RULEHASHES
   BINOP bb042b633d47f072d22362db220397ea669212162a671236a2fa96c81415a92a
   access 9e9f531344c4934f5878cc643a74feacb4087e3fdb949d9579e40a80ec83e86f

@@ -1,4 +1,4 @@
-# math/ffi - provider-backed exact math operations
+@summary "math/ffi - provider-backed exact math operations"
 
 @func floor
 @template "floor(x)"

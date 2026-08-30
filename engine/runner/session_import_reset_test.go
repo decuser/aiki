@@ -27,10 +27,11 @@ let add_two = (x) {
 	if err := os.WriteFile(filepath.Join(tmp, "lib", "import_target.ai"), []byte(mod), 0o644); err != nil {
 		t.Fatalf("write module: %v", err)
 	}
-	for _, ext := range []string{".help", ".doc"} {
-		if err := os.WriteFile(filepath.Join(tmp, "lib", "import_target"+ext), nil, 0o644); err != nil {
-			t.Fatalf("write module metadata: %v", err)
-		}
+	if err := os.WriteFile(filepath.Join(tmp, "lib", "import_target.help"), []byte("@summary \"test import target module\"\n"), 0o644); err != nil {
+		t.Fatalf("write module help: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "lib", "import_target.doc"), nil, 0o644); err != nil {
+		t.Fatalf("write module doc: %v", err)
 	}
 
 	wd, err := os.Getwd()

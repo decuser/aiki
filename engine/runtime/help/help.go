@@ -33,8 +33,36 @@ func NewRegistry() *Registry {
 	}
 }
 
+// ParseHelpSummary returns the explicit module summary carried by a .help file.
+// A help file may contain at most one @summary directive.
+func ParseHelpSummary(file, source string) (string, error) {
+	var summary string
+	for i, line := range strings.Split(source, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "@summary") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "@summary"))
+		if payload == "" {
+			return "", fmt.Errorf("%s:%d: @summary missing text", file, i+1)
+		}
+		if summary != "" {
+			return "", fmt.Errorf("%s:%d: duplicate @summary", file, i+1)
+		}
+		summary = parseQuoted(payload)
+		if summary == "" {
+			return "", fmt.Errorf("%s:%d: @summary missing text", file, i+1)
+		}
+	}
+	return summary, nil
+}
+
 // ParseHelpFile parses a .help file with @func, @template, @help entries.
 func ParseHelpFile(file, source string) (map[string]FuncEntry, error) {
+	if _, err := ParseHelpSummary(file, source); err != nil {
+		return nil, err
+	}
+
 	entries := make(map[string]FuncEntry)
 
 	lines := strings.Split(source, "\n")
@@ -48,7 +76,13 @@ func ParseHelpFile(file, source string) (map[string]FuncEntry, error) {
 			continue
 		}
 
-		if strings.HasPrefix(line, "@func ") {
+		if strings.HasPrefix(line, "@summary") {
+			if current != nil {
+				return nil, fmt.Errorf("%s:%d: @summary must appear before @func entries", file, i+1)
+			}
+			continue
+
+		} else if strings.HasPrefix(line, "@func ") {
 			// Save previous entry
 			if current != nil {
 				if current.Template == "" || current.Help == "" {

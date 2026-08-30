@@ -1,4 +1,4 @@
-# machine/ffi - explicit provider-backed systems capability
+@summary "machine/ffi - explicit provider-backed systems capability"
 
 @func word
 @template "word(number)"

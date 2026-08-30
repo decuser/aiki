@@ -1,4 +1,4 @@
-# system - Aiki runtime environment and host-system capability
+@summary "system - Aiki runtime environment and host-system capability"
 
 @func args
 @template "args()"

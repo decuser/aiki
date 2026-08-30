@@ -3,13 +3,3 @@
 # Lines ending in / allow that subtree. Other lines are filepath.Match-style
 # patterns relative to the repository root. This is an exception list, not a
 # complete distribution manifest.
-
-ai/
-bootstraps/
-proposals/
-extra/editors/
-extra/profiling/
-test/regression/README.md
-docs/runtime-call-allocation-investigation.md
-
-docs/runtime-optimization-results.md

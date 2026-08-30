@@ -30,7 +30,13 @@ func parseOptions() Options {
 	tracefile := flag.String("trace", "", "write runtime trace to file")
 
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: aiki [options] [file.ai]")
+		fmt.Fprintln(os.Stderr, "usage: aiki [options] [file.ai [args...]]")
+		fmt.Fprintln(os.Stderr, "       aiki <command> [command options] [args...]")
+		fmt.Fprintln(os.Stderr, "")
+		fmt.Fprintln(os.Stderr, "commands:")
+		for _, cmd := range commands {
+			fmt.Fprintf(os.Stderr, "  %-12s %s\n", cmd.Name, cmd.Description)
+		}
 		fmt.Fprintln(os.Stderr, "")
 		fmt.Fprintln(os.Stderr, "options:")
 		flag.PrintDefaults()

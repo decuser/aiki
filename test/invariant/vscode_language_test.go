@@ -21,7 +21,7 @@ type textMateGrammar struct {
 }
 
 func TestVSCodeLexicalInventoryMatchesGrammar(t *testing.T) {
-	data, err := os.ReadFile("../../extra/editors/vscode/syntaxes/aiki.tmLanguage.json")
+	data, err := os.ReadFile("../../editors/vscode/syntaxes/aiki.tmLanguage.json")
 	if err != nil {
 		t.Fatal(err)
 	}

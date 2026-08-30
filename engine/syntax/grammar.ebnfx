@@ -172,7 +172,7 @@ primary = NUMBER | STRING | RUNE | SYMBOL | NAME
         | func_literal
         | "(" expr ")"
     @error "expected value"
-    @template "42, \"str\", 'r', :sym, name, true, [], (), (expr)"
+    @template "42, \"str\", 'r', :sym, name, true, [], (expr)"
     @help "literal, name, or grouped expression"
 
 list_literal = "[" [ expr { "," expr } ] "]"

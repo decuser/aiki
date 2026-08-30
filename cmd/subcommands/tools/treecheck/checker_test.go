@@ -37,7 +37,7 @@ func hasFinding(findings []Finding, path string) bool {
 
 func TestAuditFindingsLedgerIsRepositoryArtifact(t *testing.T) {
 	root := minimalTree(t)
-	path := "docs/audit-findings.md"
+	path := "engineering/audit-findings.md"
 	writeTestFile(t, root, path, "# Audit findings\n")
 
 	result, err := Check(root, "treecheck.allow")
@@ -46,6 +46,20 @@ func TestAuditFindingsLedgerIsRepositoryArtifact(t *testing.T) {
 	}
 	if hasFinding(result.Errors, path) || hasFinding(result.Orphans, path) {
 		t.Fatalf("audit findings ledger should be justified: errors=%#v orphans=%#v", result.Errors, result.Orphans)
+	}
+}
+
+func TestFrozenReleaseODTIsJustified(t *testing.T) {
+	root := minimalTree(t)
+	path := "docs/releases/alpha-1/language-report.odt"
+	writeTestFile(t, root, path, "historical release document\n")
+
+	result, err := Check(root, "treecheck.allow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasFinding(result.Errors, path) || hasFinding(result.Orphans, path) {
+		t.Fatalf("frozen release document should be justified: errors=%#v orphans=%#v", result.Errors, result.Orphans)
 	}
 }
 
@@ -98,9 +112,9 @@ func TestSmokePairIsJustified(t *testing.T) {
 
 func TestAllowPrefixSuppressesIntentionalStandaloneTree(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, root, "treecheck.allow", "proposals/\n")
-	writeTestFile(t, root, "proposals/README.md", "# Proposals\n")
-	path := "proposals/active/idea.md"
+	writeTestFile(t, root, "treecheck.allow", "engineering/proposals/\n")
+	writeTestFile(t, root, "engineering/proposals/README.md", "# Proposals\n")
+	path := "engineering/proposals/active/idea.md"
 	writeTestFile(t, root, path, "# idea\n")
 
 	result, err := Check(root, "treecheck.allow")
@@ -248,10 +262,10 @@ func TestSyntaxConformanceProjectionWithoutInputIsStructuralError(t *testing.T) 
 func TestXedEditorArtifactsAreJustified(t *testing.T) {
 	root := minimalTree(t)
 	paths := []string{
-		"extra/editors/xed/aiki.lang",
-		"extra/editors/xed/aiki_lsp.plugin",
-		"extra/editors/xed/aiki_lsp/__init__.py",
-		"extra/editors/xed/README.md",
+		"editors/xed/aiki.lang",
+		"editors/xed/aiki_lsp.plugin",
+		"editors/xed/aiki_lsp/__init__.py",
+		"editors/xed/README.md",
 	}
 	writeTestFile(t, root, paths[0], "<language/>\n")
 	writeTestFile(t, root, paths[1], "[Plugin]\nLoader=python3\nModule=aiki_lsp\n")
@@ -271,7 +285,7 @@ func TestXedEditorArtifactsAreJustified(t *testing.T) {
 
 func TestXedPluginDescriptorWithoutModuleIsStructuralError(t *testing.T) {
 	root := minimalTree(t)
-	path := "extra/editors/xed/aiki_lsp.plugin"
+	path := "editors/xed/aiki_lsp.plugin"
 	writeTestFile(t, root, path, "[Plugin]\nLoader=python3\nModule=aiki_lsp\n")
 
 	result, err := Check(root, "treecheck.allow")
@@ -285,7 +299,7 @@ func TestXedPluginDescriptorWithoutModuleIsStructuralError(t *testing.T) {
 
 func TestXedPluginModuleWithoutDescriptorIsStructuralError(t *testing.T) {
 	root := minimalTree(t)
-	path := "extra/editors/xed/aiki_lsp/__init__.py"
+	path := "editors/xed/aiki_lsp/__init__.py"
 	writeTestFile(t, root, path, "# plugin\n")
 
 	result, err := Check(root, "treecheck.allow")
@@ -300,11 +314,11 @@ func TestXedPluginModuleWithoutDescriptorIsStructuralError(t *testing.T) {
 func TestVSCodeEditorArtifactsAreJustified(t *testing.T) {
 	root := minimalTree(t)
 	paths := []string{
-		"extra/editors/vscode/package.json",
-		"extra/editors/vscode/extension.js",
-		"extra/editors/vscode/language-configuration.json",
-		"extra/editors/vscode/syntaxes/aiki.tmLanguage.json",
-		"extra/editors/vscode/README.md",
+		"editors/vscode/package.json",
+		"editors/vscode/extension.js",
+		"editors/vscode/language-configuration.json",
+		"editors/vscode/syntaxes/aiki.tmLanguage.json",
+		"editors/vscode/README.md",
 	}
 	writeTestFile(t, root, paths[0], "{}\n")
 	writeTestFile(t, root, paths[1], "module.exports = {};\n")
@@ -325,22 +339,22 @@ func TestVSCodeEditorArtifactsAreJustified(t *testing.T) {
 
 func TestVSCodeManifestMissingClientIsStructuralError(t *testing.T) {
 	root := minimalTree(t)
-	writeTestFile(t, root, "extra/editors/vscode/package.json", "{}\n")
-	writeTestFile(t, root, "extra/editors/vscode/language-configuration.json", "{}\n")
-	writeTestFile(t, root, "extra/editors/vscode/syntaxes/aiki.tmLanguage.json", "{}\n")
+	writeTestFile(t, root, "editors/vscode/package.json", "{}\n")
+	writeTestFile(t, root, "editors/vscode/language-configuration.json", "{}\n")
+	writeTestFile(t, root, "editors/vscode/syntaxes/aiki.tmLanguage.json", "{}\n")
 
 	result, err := Check(root, "treecheck.allow")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasFinding(result.Errors, "extra/editors/vscode/package.json") {
+	if !hasFinding(result.Errors, "editors/vscode/package.json") {
 		t.Fatalf("expected VS Code structural error, got %#v", result.Errors)
 	}
 }
 
 func TestVSCodeCompanionWithoutManifestIsStructuralError(t *testing.T) {
 	root := minimalTree(t)
-	path := "extra/editors/vscode/extension.js"
+	path := "editors/vscode/extension.js"
 	writeTestFile(t, root, path, "module.exports = {};\n")
 
 	result, err := Check(root, "treecheck.allow")
@@ -354,25 +368,25 @@ func TestVSCodeCompanionWithoutManifestIsStructuralError(t *testing.T) {
 
 func TestProposalMustLiveUnderDispositionDirectory(t *testing.T) {
 	root := minimalTree(t)
-	writeTestFile(t, root, "treecheck.allow", "proposals/\n")
-	writeTestFile(t, root, "proposals/README.md", "# Proposals\n")
-	writeTestFile(t, root, "proposals/live-work.md", "# Proposal\n")
+	writeTestFile(t, root, "treecheck.allow", "engineering/proposals/\n")
+	writeTestFile(t, root, "engineering/proposals/README.md", "# Proposals\n")
+	writeTestFile(t, root, "engineering/proposals/live-work.md", "# Proposal\n")
 
 	result, err := Check(root, "treecheck.allow")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasFinding(result.Errors, "proposals/live-work.md") {
+	if !hasFinding(result.Errors, "engineering/proposals/live-work.md") {
 		t.Fatalf("expected proposal disposition error, got %#v", result.Errors)
 	}
 }
 
 func TestProposalDispositionDirectoriesAccepted(t *testing.T) {
 	root := minimalTree(t)
-	writeTestFile(t, root, "treecheck.allow", "proposals/\n")
-	writeTestFile(t, root, "proposals/README.md", "# Proposals\n")
+	writeTestFile(t, root, "treecheck.allow", "engineering/proposals/\n")
+	writeTestFile(t, root, "engineering/proposals/README.md", "# Proposals\n")
 	for _, disposition := range []string{"active", "completed", "superseded", "parked"} {
-		writeTestFile(t, root, "proposals/"+disposition+"/example.md", "# Proposal\n")
+		writeTestFile(t, root, "engineering/proposals/"+disposition+"/example.md", "# Proposal\n")
 	}
 
 	result, err := Check(root, "treecheck.allow")
@@ -380,7 +394,7 @@ func TestProposalDispositionDirectoriesAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, finding := range result.Errors {
-		if strings.HasPrefix(finding.Path, "proposals/") {
+		if strings.HasPrefix(finding.Path, "engineering/proposals/") {
 			t.Fatalf("unexpected proposal disposition error: %#v", finding)
 		}
 	}

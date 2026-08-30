@@ -339,6 +339,26 @@ func TestLibModulesHaveHelp(t *testing.T) {
 	}
 }
 
+// TestLibModulesHaveSummaries makes the module-level help description part of
+// the shipped documentation contract. help("module") displays this summary, so
+// every shipped module must provide exactly one explicit @summary directive.
+func TestLibModulesHaveSummaries(t *testing.T) {
+	for _, m := range loadModules(t) {
+		src, err := os.ReadFile(m.helpPath)
+		if err != nil {
+			continue // reported by TestLibModulesHaveHelp
+		}
+		summary, err := help.ParseHelpSummary(m.helpPath, string(src))
+		if err != nil {
+			t.Errorf("%s: %v", m.name, err)
+			continue
+		}
+		if summary == "" {
+			t.Errorf("%s: %s has no @summary", m.name, filepath.Base(m.helpPath))
+		}
+	}
+}
+
 // TestShippedModuleDiscovery guards the discovery itself: these checks are
 // worthless if the registry silently finds nothing, and they would be
 // overreaching if they covered modules outside the distribution.

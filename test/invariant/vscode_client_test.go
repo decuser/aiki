@@ -22,7 +22,7 @@ type vscodeManifest struct {
 }
 
 func TestVSCodeClientIsThinLSPAdapter(t *testing.T) {
-	data, err := os.ReadFile("../../extra/editors/vscode/package.json")
+	data, err := os.ReadFile("../../editors/vscode/package.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestVSCodeClientIsThinLSPAdapter(t *testing.T) {
 		t.Fatal("VS Code client must expose aiki.server.path for desktop PATH-independent launch")
 	}
 
-	source, err := os.ReadFile("../../extra/editors/vscode/extension.js")
+	source, err := os.ReadFile("../../editors/vscode/extension.js")
 	if err != nil {
 		t.Fatal(err)
 	}

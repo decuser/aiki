@@ -1,3 +1,5 @@
+@summary "net - network endpoints and TCP/UDP host networking capability"
+
 @func connect
 @template "connect(host, port)"
 @help "Connect TCP and return an I/O endpoint."

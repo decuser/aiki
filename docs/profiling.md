@@ -304,7 +304,7 @@ proper tail recursion, list append, store/bits, regex/FFI, and synchronized
 concurrency. Results are written beneath `profile-out/` by default (override
 with `PROFILE_DIR=...`). Each workload emits the semantic/substrate text report,
 a correlated Go CPU profile, and an ordinary Go allocation profile. See
-`extra/profiling/README.md`.
+`engineering/profiling/README.md`.
 
 The purpose of the sweep is to establish a baseline before optimization.
 Mechanisms such as adaptive Number realization, alternate list representation,

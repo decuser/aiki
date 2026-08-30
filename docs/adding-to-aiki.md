@@ -13,13 +13,18 @@ This guide describes how to extend the Aiki language at each layer.
 │  - Require: package, export                 │
 ├─────────────────────────────────────────────┤
 │  Prelude (engine/runtime/prelude/)          │
-│  - Aiki wrappers around HAL                 │
+│  - Aiki wrappers around runtime primitives  │
 │  - Always available, no import needed       │
 ├─────────────────────────────────────────────┤
-│  HAL - Hardware Abstraction Layer           │
-│  (engine/runtime/hal/substrate/)            │
-│  - Go implementations of primitives         │
-│  - Names start with underscore: _print      │
+│  Runtime primitive architecture             │
+│  (engine/runtime/primitives/)               │
+│  - intrinsic/runtime/provider/host/service  │
+│  - every raw primitive has one role         │
+├─────────────────────────────────────────────┤
+│  HAL host contracts + Go substrate          │
+│  (engine/runtime/hal/)                      │
+│  - HAL only for irreducible host crossings  │
+│  - substrate realizes primitives/contracts  │
 ├─────────────────────────────────────────────┤
 │  Evaluator (engine/semantics/evaluator/)    │
 │  - Interprets AST nodes                     │
@@ -30,35 +35,46 @@ This guide describes how to extend the Aiki language at each layer.
 │  - EBNFX is source of truth                 │
 └─────────────────────────────────────────────┘
 ```
+
+A Go implementation is not automatically a HAL operation. The primitive-role
+catalog in `engine/runtime/primitives/catalog.go` says why a raw runtime
+primitive exists; `docs/hal.md` and the HAL host-operation catalog govern the
+smaller set of irreducible host crossings.
+
 ## Executable Invariants
 
 Aiki relies on executable couplings among independently maintained artifacts to
-detect implementation and documentation drift.
+detect implementation and documentation drift. The current invariant catalog
+is maintained in `test/invariant/README.md`; this guide deliberately does not
+duplicate that evolving inventory.
 
-Eleven couplings keep the distribution self-consistent:
+The checks compare independent artifacts rather than allowing one artifact to
+certify another derived from the same assumption. When extending Aiki, preserve
+the relevant existing coupling. If a change introduces a new independently
+maintained relationship, add an invariant for that relationship rather than
+relying on manual review.
 
-1. grammar <-> evaluator handlers
-2. prelude <-> help
-3. formatted source <-> AST
-4. runtime module discovery <-> shipped modules
-5. observable behavior <-> gold files
-6. library exports <-> help and documentation
-7. language core <-> graphics boundary
-8. canvas behavior <-> transcript golds
-9. documentation examples <-> stated values
-10. documentation entries <-> checked-or-effects disposition
-11. shipped modules <-> documentation presence
+## Adding a Runtime Primitive
 
-These checks are intended to compare independent artifacts rather than allow
-one artifact to certify another derived from the same assumption.
+Example: adding `abs(n)` as a constitutive runtime primitive. This example is
+not a host operation, so it does not acquire a HAL host identity merely because
+its substrate implementation is written in Go.
 
-When extending Aiki, preserve the relevant existing coupling. If a change
-introduces a new independently maintained relationship, add an invariant for
-that relationship rather than relying on manual review.## Adding a Builtin Function
+### 1. Classify the primitive
 
-Example: adding `abs(n)` to return absolute value.
+Add `_abs` to `engine/runtime/primitives/catalog.go` with the architectural role
+that describes why it exists. For this example:
 
-### 1. HAL Implementation
+```go
+"_abs": primitives.RoleRuntime,
+```
+
+The primitive-role invariant requires every runtime registration to have exactly
+one architectural role. If the new operation is an irreducible host crossing
+instead, define the canonical HAL contract and authority described in
+`docs/hal.md`; do not classify it as an ordinary runtime primitive.
+
+### 2. Implement the substrate function
 
 Create or edit a file in `engine/runtime/hal/substrate/`:
 
@@ -66,12 +82,12 @@ Create or edit a file in `engine/runtime/hal/substrate/`:
 // builtins_math.go
 func halAbs(args []value.Value, ctx *hal.EvalContext) value.Value {
     if len(args) != 1 {
-        return value.NewError("abs: want 1 argument, got %d", len(args))
+        return value.NewFault("abs: want 1 argument, got %d", len(args))
     }
     
     num, ok := args[0].(*value.Number)
     if !ok {
-        return value.NewError("abs: expected number, got %s", args[0].Type())
+        return value.NewFault("abs: expected number")
     }
     
     if num.Sign() < 0 {
@@ -81,16 +97,20 @@ func halAbs(args []value.Value, ctx *hal.EvalContext) value.Value {
 }
 ```
 
-### 2. Register the HAL function
+### 3. Register the runtime primitive
 
-In `engine/runtime/hal/substrate/register.go`:
+In `engine/runtime/hal/substrate/register.go`, use the registry path matching
+the primitive's audited context needs. `abs` is context-free:
 
 ```go
-// Math
-g.register("_abs", halAbs)
+g.registerContextFreePrimitive("_abs", halAbs)
 ```
 
-### 3. Prelude Wrapper
+New or unaudited primitives should use `registerPrimitive`, whose conservative
+default retains evaluator context. Host operations use `registerHost` with their
+canonical HAL operation instead.
+
+### 4. Prelude Wrapper
 
 In `engine/runtime/prelude/prelude.ai`:
 
@@ -98,7 +118,7 @@ In `engine/runtime/prelude/prelude.ai`:
 let abs = (n) { _abs(n) }
 ```
 
-### 4. Help Entry
+### 5. Help Entry
 
 In `engine/runtime/prelude/prelude.help`:
 
@@ -108,7 +128,7 @@ In `engine/runtime/prelude/prelude.help`:
 @help "Returns absolute value of number."
 ```
 
-### 5. Doc Entry
+### 6. Doc Entry
 
 In `engine/runtime/prelude/prelude.doc`:
 
@@ -124,7 +144,7 @@ abs(0)     # 0
 ===
 ```
 
-### 6. Test
+### 7. Test
 
 Create `test/behavior/abs_smoke.ai`:
 
@@ -150,11 +170,11 @@ The `.gold` file format:
 - `ERR:` - expected stderr
 - `EXIT:` - expected exit code (default 0)
 
-### 7. Verify
+### 8. Verify
 
 ```bash
 go build ./cmd/aiki
-./aiki smoke
+./aiki smoke test/behavior/
 ```
 
 ## Adding New Syntax
@@ -282,7 +302,7 @@ OUT:UNLESS_SMOKE_DONE
 
 ```bash
 go build ./cmd/aiki
-./aiki smoke
+./aiki smoke test/behavior/
 ```
 
 ## Adding a Library Package
@@ -293,8 +313,10 @@ Before adding a package, decide what semantic role it has and record that role i
 Portable semantics and host/runtime capabilities are different contracts:
 
 - a portable `X/native` module implements the public library semantics in Aiki;
-- an optional `X/ffi` module is provider-backed and must preserve the native
-  export, signature, help/doc, and behavior contract;
+- an optional `X/ffi` module is provider-backed and accelerates either the full
+  native authority surface or an explicitly declared `AccelerationSurface`;
+  every accelerated operation must preserve the native signature, help/doc, and
+  behavior contract;
 - host/runtime capabilities and deliberate provider interop do not require fake
   native twins, but their role must be declared honestly;
 - bare `X` resolves to `X/native` when a native module is present and no explicit
@@ -339,10 +361,13 @@ Register `_example_twice` as a provider primitive and grant it only to the FFI
 source through HAL authority policy. Declare `example/ffi` as portable/ffi with
 `example/native` as its semantic authority.
 
-The acceleration must expose the same public function names and callable shapes
-as native. Help/doc surface must match, and the same behavior contract should be
-run against both realizations. Provider-specific semantics belong in an `interop`
-module instead of being disguised as acceleration.
+By default, an acceleration mirrors the complete native export surface. If only
+a subset is accelerated, declare that subset with `AccelerationSurface` in
+`stdlib_policy.go`. The policy invariants require every accelerated operation to
+match the native callable shape, help/doc entry, and behavior contract. Functions
+outside the declared acceleration surface remain native-only; provider-specific
+semantics belong in an `interop` module instead of being disguised as
+acceleration.
 
 ### 3. Add a Capability or Interop Module Honestly
 

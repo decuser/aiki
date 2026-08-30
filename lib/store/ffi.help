@@ -1,4 +1,4 @@
-# store/ffi - explicit provider-backed systems capability
+@summary "store/ffi - explicit provider-backed systems capability"
 
 @func new_byte
 @template "new_byte(size)"

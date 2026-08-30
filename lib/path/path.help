@@ -1,4 +1,4 @@
-# path - Aiki path semantics with explicit host/runtime facts
+@summary "path - Aiki path semantics with explicit host/runtime facts"
 
 @func separator
 @template "separator()"

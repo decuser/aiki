@@ -1,4 +1,4 @@
-# profile - semantic work measurement
+@summary "profile - semantic work measurement"
 
 @func counts
 @template "counts(function)"

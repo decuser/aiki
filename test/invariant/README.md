@@ -3,7 +3,7 @@
 Verify that Aiki's declared architecture is still true.
 
 `make invariant` is the dedicated architectural gate. `make test` excludes the
-invariant and boundary packages; `make check` and therefore `make validate`
+invariant and boundary packages; `make check` and therefore `make validate-lang`
 require both behavioral tests and architectural invariants.
 
 ## Rule
@@ -33,7 +33,7 @@ the same detector rejects the invalid state with a useful diagnostic.
 
 The gate also checks documentation disposition, graphics confinement, opaque
 Canvas semantic values, shipped-module discovery, help signature agreement, and
-editor lexical/client coupling. These remain structural distribution checks;
+editor lexical/client coupling, and current documentation references to live Make targets. These remain structural distribution checks;
 negative mutation coverage may be added when a concrete regression risk warrants
 promoting one to a critical assured contract.
 

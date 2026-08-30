@@ -1,4 +1,4 @@
-# hash/native - Aiki-native hash map
+@summary "hash/native - Aiki-native hash map"
 
 @func hash_code
 @template "hash_code(val)"

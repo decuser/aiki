@@ -22,7 +22,7 @@ type xedContext struct {
 }
 
 func TestXedLexicalInventoryMatchesGrammar(t *testing.T) {
-	data, err := os.ReadFile("../../extra/editors/xed/aiki.lang")
+	data, err := os.ReadFile("../../editors/xed/aiki.lang")
 	if err != nil {
 		t.Fatal(err)
 	}
